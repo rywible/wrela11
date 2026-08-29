@@ -13,7 +13,7 @@ WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
   "$repo/corpus-store" init "$store"
 result=$(WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
   "$repo/corpus-store" admit "$store" "$golden")
-expected='ADMITTED claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282 checkpoint=sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07'
+expected='ADMITTED claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282 checkpoint=sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc'
 [ "$result" = "$expected" ]
 for checker in rust go; do
   test -f "$store/current/$checker/journal"
@@ -24,7 +24,7 @@ if [ "$store/current/rust/journal" -ef "$store/current/go/journal" ] || \
    [ "$store/current/rust/nodes/8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c" -ef "$store/current/go/nodes/8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c" ]; then
   printf '%s\n' 'Required Checker stores share canonical files' >&2; exit 1
 fi
-[ "$("$repo/corpus-store" checkpoint "$store")" = 'sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07' ]
+[ "$("$repo/corpus-store" checkpoint "$store")" = 'sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc' ]
 printf '%s\n' 'conformance: each Required Checker independently persists canonical nodes and ordered Acceptance Journal state'
 
 vectors="$build_dir/persistence-vectors"
@@ -84,7 +84,7 @@ alternate="$build_dir/persistence-alternate.proof"
 xxd -r -p "$repo/testdata/alternate-proof.hex" >"$alternate"
 WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" "$repo/corpus-store" admit "$replay_source" "$alternate" >/dev/null
 cold=$(WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" "$repo/corpus-store" replay "$replay_source" "$replay_dest")
-[ "$cold" = 'REPLAYED admissions=2 identities=4 checkpoint=sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87 mode=cold proof_replays=2 corpus_nodes_loaded=2' ]
+[ "$cold" = 'REPLAYED admissions=2 identities=4 checkpoint=sha256:2:a7ea9ad3a6c8c3dc50e304bbf48031d26ad98298216b325db26e5ec83e23a49e mode=cold proof_replays=2 corpus_nodes_loaded=2' ]
 [ "$("$repo/corpus-store" checkpoint "$replay_dest")" = "$("$repo/corpus-store" checkpoint "$replay_source")" ]
 for checker in rust go; do
   diff -r "$replay_source/current/$checker/nodes" "$replay_dest/current/$checker/nodes"
@@ -103,7 +103,7 @@ status=0
 WRELA_STORE_INTERRUPT=after WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
   "$repo/corpus-store" admit "$atomic" "$golden" >/dev/null 2>&1 || status=$?
 [ "$status" -ne 0 ]
-[ "$("$repo/corpus-store" checkpoint "$atomic")" = 'sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07' ]
+[ "$("$repo/corpus-store" checkpoint "$atomic")" = 'sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc' ]
 printf '%s\n' 'conformance: interruption before commit exposes the prior state and interruption after commit exposes the complete new state'
 
 alias_parent="$build_dir/persistent-real-parent"
@@ -238,7 +238,9 @@ def parse(data):
         n=int.from_bytes(data[at+64:at+68],'big'); end=at+68+n; out.append(bytes(data[at:end])); at=end
     return out
 def leaf(entry):
-    return hashlib.sha256(b'\0'+b'WRELA-CORPUS-ADMISSION-V1\0'+entry[:64]).digest()
+    request=entry[68:]
+    request_hash=hashlib.sha256(b'WRELA-CORPUS-REQUEST-V1\0'+request).digest()
+    return hashlib.sha256(b'\0'+b'WRELA-CORPUS-ADMISSION-V1\0'+entry[:64]+request_hash).digest()
 def append(count, frontier, item):
     level=0
     while count & (1<<level): item=hashlib.sha256(b'\1'+frontier.pop(level)+item).digest(); level+=1
@@ -277,6 +279,45 @@ rebuilt=$("$repo/corpus-store" rebuild "$rebuild")
 [ "$("$repo/corpus-store" checkpoint "$rebuild")" = "$rebuild_checkpoint" ]
 WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" "$repo/corpus-store" validate "$rebuild" "$vectors/accept-derived-object-after-certification.candidate" >/dev/null
 printf '%s\n' 'conformance: records, requests, authorizations, certifications, indexes, offsets, Merkle tiles, frontier, and caches rebuild from canonical authority'
+
+pinned_rebuild="$build_dir/pinned-rebuild"
+cp -R "$replay_source" "$pinned_rebuild"
+python3 - "$pinned_rebuild" <<'PY'
+import os,sys
+for checker in ('rust','go'):
+    p=os.path.join(sys.argv[1],'current',checker,'journal');data=bytearray(open(p,'rb').read())
+    first=83+int.from_bytes(data[79:83],'big'); second=first+68+int.from_bytes(data[first+64:first+68],'big')
+    data[15:second]=data[first:second]+data[15:first];open(p,'wb').write(data)
+PY
+before_rebuild=$(find "$pinned_rebuild/current" -type f -exec shasum -a 256 {} \; | sort)
+status=0
+"$repo/corpus-store" rebuild "$pinned_rebuild" >/dev/null 2>&1 || status=$?
+[ "$status" -ne 0 ]
+after_rebuild=$(find "$pinned_rebuild/current" -type f -exec shasum -a 256 {} \; | sort)
+[ "$before_rebuild" = "$after_rebuild" ]
+[ "$(readlink "$pinned_rebuild/current")" = "$(readlink "$replay_source/current")" ]
+[ "$(find "$pinned_rebuild" -maxdepth 1 -type d -name 'generation-*' | wc -l | tr -d ' ')" = "$(find "$replay_source" -maxdepth 1 -type d -name 'generation-*' | wc -l | tr -d ' ')" ]
+printf '%s\n' 'regression: rebuild is pinned to the published source checkpoint and cannot publish a different valid root'
+
+request_bound="$build_dir/request-bound"
+cp -R "$warm_store" "$request_bound"
+python3 - "$request_bound" <<'PY'
+import hashlib,os,sys
+for checker in ('rust','go'):
+    view=os.path.join(sys.argv[1],'current',checker); journal=os.path.join(view,'journal');data=bytearray(open(journal,'rb').read())
+    first=83+int.from_bytes(data[79:83],'big'); data[-1]^=1; open(journal,'wb').write(data)
+    request=bytes(data[first+68:]); cached=hashlib.sha256(request).hexdigest()
+    indexes=os.path.join(view,'indexes')
+    for name in os.listdir(indexes):
+        p=os.path.join(indexes,name)
+        if not os.path.isfile(p): continue
+        lines=open(p).read().splitlines(); parts=lines[0].split()
+        if len(parts)==6 and parts[0]=='1': parts[5]=cached; open(p,'w').write(' '.join(parts)+'\n'+'\n'.join(lines[1:])+('\n' if len(lines)>1 else ''))
+PY
+if "$repo/corpus-store" validate "$request_bound" "$vectors/accept-changed-dependency-changes-claim-identity.candidate" >/dev/null 2>&1; then
+  printf '%s\n' 'coordinated request/index corruption authorized a dependency' >&2; exit 1
+fi
+printf '%s\n' 'regression: Merkle leaves authenticate exact admitted request bytes independently of derived index hashes'
 
 atomic_rebuild="$build_dir/atomic-rebuild"
 cp -R "$object_store" "$atomic_rebuild"

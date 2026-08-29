@@ -1391,9 +1391,11 @@ type frontierEntry struct {
 	hash  [32]byte
 }
 
-func admissionLeaf(claim, proof [32]byte) [32]byte {
+func admissionLeaf(claim, proof [32]byte, request []byte) [32]byte {
 	b := append([]byte("WRELA-CORPUS-ADMISSION-V1\x00"), claim[:]...)
 	b = append(b, proof[:]...)
+	requestHash := sha256.Sum256(append([]byte("WRELA-CORPUS-REQUEST-V1\x00"), request...))
+	b = append(b, requestHash[:]...)
 	return sha256.Sum256(append([]byte{0}, b...))
 }
 
@@ -1525,26 +1527,20 @@ func checkPersistedInput(data []byte) ([]byte, []byte, bool) {
 	}
 	journal := p[offset : offset+int(journalLen)]
 	offset += int(journalLen)
-	if len(journal) < 15 || !bytes.Equal(journal[:7], []byte{'W', 'R', 'A', 'J', 0, 1, 1}) {
-		return nil, nil, false
-	}
-	journalCount := binary.BigEndian.Uint64(journal[7:15])
-	if journalCount != stateCount || uint64(len(journal)) != 15+journalCount*64 {
+	journalEntries, ok := parseJournal(journal)
+	if !ok || uint64(len(journalEntries)) != stateCount {
 		return nil, nil, false
 	}
 	acceptedClaims := map[[32]byte]bool{}
 	replayCount := uint64(0)
 	replayFrontier := []frontierEntry{}
-	for at := 15; at < len(journal); at += 64 {
-		var claim, proof [32]byte
-		copy(claim[:], journal[at:at+32])
-		copy(proof[:], journal[at+32:at+64])
+	for _, entry := range journalEntries {
 		var appendOK bool
-		replayCount, replayFrontier, appendOK = appendFrontier(replayCount, replayFrontier, admissionLeaf(claim, proof))
+		replayCount, replayFrontier, appendOK = appendFrontier(replayCount, replayFrontier, admissionLeaf(entry.claim, entry.proof, entry.request))
 		if !appendOK {
 			return nil, nil, false
 		}
-		acceptedClaims[claim] = true
+		acceptedClaims[entry.claim] = true
 	}
 	if replayCount != stateCount || len(replayFrontier) != len(stateFrontier) {
 		return nil, nil, false
@@ -1816,7 +1812,7 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 	n := uint64(0)
 	for _, entry := range entries {
 		var aok bool
-		n, frontier, aok = appendFrontier(n, frontier, admissionLeaf(entry.claim, entry.proof))
+		n, frontier, aok = appendFrontier(n, frontier, admissionLeaf(entry.claim, entry.proof, entry.request))
 		if !aok {
 			return nil, 0, nil, "", false
 		}
@@ -2081,7 +2077,7 @@ func writeDerived(view string, entries []journalEntry, frontier []frontierEntry)
 	leaves := make([][32]byte, len(entries))
 	journalOffset := 15
 	for i, e := range entries {
-		leaves[i] = admissionLeaf(e.claim, e.proof)
+		leaves[i] = admissionLeaf(e.claim, e.proof, e.request)
 	}
 	for i, e := range entries {
 		ids := [][32]byte{e.claim}
@@ -2236,8 +2232,8 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 	if e != nil || requestLen < 0 {
 		return false
 	}
-	requestHashBytes, e := hex.DecodeString(head[5])
-	if e != nil || len(requestHashBytes) != 32 {
+	cachedRequestHash, e := hex.DecodeString(head[5])
+	if e != nil || len(cachedRequestHash) != 32 {
 		return false
 	}
 	journal, e := os.Open(filepath.Join(view, "journal"))
@@ -2250,10 +2246,10 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 		return false
 	}
 	actualRequestHash := sha256.Sum256(record[68:])
-	if !bytes.Equal(record[:32], claim[:]) || !bytes.Equal(record[32:64], proof[:]) || int(binary.BigEndian.Uint32(record[64:68])) != requestLen || !bytes.Equal(actualRequestHash[:], requestHashBytes) {
+	if !bytes.Equal(record[:32], claim[:]) || !bytes.Equal(record[32:64], proof[:]) || int(binary.BigEndian.Uint32(record[64:68])) != requestLen || !bytes.Equal(actualRequestHash[:], cachedRequestHash) {
 		return false
 	}
-	digest := admissionLeaf(claim, proof)
+	digest := admissionLeaf(claim, proof, record[68:])
 	for _, line := range lines[1:] {
 		parts := strings.Split(line, " ")
 		if len(parts) != 2 {
@@ -2383,7 +2379,7 @@ func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64
 	if !ok {
 		return "", false
 	}
-	next, newFrontier, ok := appendFrontier(count, frontier, admissionLeaf(claim, proof))
+	next, newFrontier, ok := appendFrontier(count, frontier, admissionLeaf(claim, proof, request))
 	if !ok || next != ordinal || storeCheckpoint(next, newFrontier) != nextCP {
 		return "", false
 	}
@@ -2439,7 +2435,7 @@ func countIdentities(view string) (int, bool) {
 	proofs, e := os.ReadDir(filepath.Join(view, "proofs"))
 	return len(nodes) + len(proofs), e == nil
 }
-func reconstructStore(source, dest string, ordinal uint64, replay bool) (string, bool) {
+func reconstructStore(source, dest string, ordinal uint64, replay bool, expectedCheckpoint string) (string, bool) {
 	data, e := os.ReadFile(filepath.Join(source, "journal"))
 	if e != nil {
 		return "", false
@@ -2499,7 +2495,7 @@ func reconstructStore(source, dest string, ordinal uint64, replay bool) (string,
 			}
 		}
 		entries = append(entries, expected)
-		count, frontier, ok = appendFrontier(count, frontier, admissionLeaf(claim, proof))
+		count, frontier, ok = appendFrontier(count, frontier, admissionLeaf(claim, proof, expected.request))
 		if !ok {
 			return "", false
 		}
@@ -2509,6 +2505,9 @@ func reconstructStore(source, dest string, ordinal uint64, replay bool) (string,
 		loads += reads
 	}
 	cp := storeCheckpoint(count, frontier)
+	if cp != expectedCheckpoint {
+		return "", false
+	}
 	journal, ok := encodeJournal(entries)
 	if !ok || !writeSync(filepath.Join(dest, "journal"), journal) || !writeSync(filepath.Join(dest, "state"), encodeStoreState(count, frontier)) || !writeSync(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", count, cp))) || !writeDerived(dest, entries, frontier) {
 		return "", false
@@ -2554,7 +2553,7 @@ func storeDispatch(args []string) bool {
 					if request, valid := readLimited(args[3]); valid {
 						claim, proof, _, _, _, _, valid := validateCandidateStore(args[2], request, entries)
 						if valid {
-							if next, newFrontier, valid := appendFrontier(count, frontier, admissionLeaf(claim, proof)); valid {
+							if next, newFrontier, valid := appendFrontier(count, frontier, admissionLeaf(claim, proof, request)); valid {
 								ok = true
 								output = fmt.Sprintf("PROPOSE claim=%x proof=%x checkpoint=%s frontier=%x\n", claim, proof, storeCheckpoint(next, newFrontier), encodeStoreState(next, newFrontier))
 							}
@@ -2582,9 +2581,9 @@ func storeDispatch(args []string) bool {
 			}
 		}
 	case "--store-rebuild", "--store-replay":
-		if len(args) == 5 {
+		if len(args) == 6 {
 			if ordinal, e := strconv.ParseUint(args[4], 10, 64); e == nil {
-				output, ok = reconstructStore(args[2], args[3], ordinal, command == "--store-replay")
+				output, ok = reconstructStore(args[2], args[3], ordinal, command == "--store-replay", args[5])
 			}
 		}
 	}
@@ -2622,7 +2621,7 @@ func main() {
 		pb, _ := hex.DecodeString(proof)
 		copy(claimID[:], cb)
 		copy(proofID[:], pb)
-		nextCount, frontier, ok := appendFrontier(count, frontier, admissionLeaf(claimID, proofID))
+		nextCount, frontier, ok := appendFrontier(count, frontier, admissionLeaf(claimID, proofID, b))
 		if !ok {
 			reject()
 		}

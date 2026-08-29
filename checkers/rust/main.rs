@@ -1315,10 +1315,11 @@ fn identity(domain: &[u8], content: &[u8]) -> String {
     sha256(&input).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn admission_leaf(claim: &[u8; 32], proof: &[u8; 32]) -> [u8; 32] {
+fn admission_leaf(claim: &[u8; 32], proof: &[u8; 32], request: &[u8]) -> [u8; 32] {
     let mut data = b"WRELA-CORPUS-ADMISSION-V1\0".to_vec();
     data.extend_from_slice(claim);
     data.extend_from_slice(proof);
+    data.extend_from_slice(&sha256(&[b"WRELA-CORPUS-REQUEST-V1\0".as_slice(), request].concat()));
     let mut input = vec![0];
     input.extend(data);
     sha256(&input)
@@ -1498,25 +1499,15 @@ fn check_persisted_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let journal_end = offset.checked_add(journal_len)?;
     let journal = payload.get(offset..journal_end)?;
     offset = journal_end;
-    if journal.len() < 15 || &journal[..7] != b"WRAJ\0\x01\x01" {
-        return None;
-    }
-    let journal_count = u64::from_be_bytes(journal[7..15].try_into().ok()?);
-    if journal_count != state_count || journal.len() as u128 != 15u128 + journal_count as u128 * 64
-    {
-        return None;
-    }
+    let journal_entries = parse_journal(journal)?;
+    if journal_entries.len() as u64 != state_count { return None; }
     let mut accepted_claims = HashSet::new();
     let mut replay_count = 0u64;
     let mut replay_frontier = Vec::new();
-    let mut at = 15usize;
-    while at < journal.len() {
-        let claim: [u8; 32] = journal[at..at + 32].try_into().ok()?;
-        let proof: [u8; 32] = journal[at + 32..at + 64].try_into().ok()?;
-        let leaf = admission_leaf(&claim, &proof);
+    for entry in journal_entries {
+        let leaf = admission_leaf(&entry.claim, &entry.proof, &entry.request);
         replay_count = append_frontier(replay_count, &mut replay_frontier, leaf)?;
-        accepted_claims.insert(claim);
-        at += 64;
+        accepted_claims.insert(entry.claim);
     }
     if replay_count != state_count || replay_frontier != state_frontier {
         return None;
@@ -1747,7 +1738,7 @@ fn validate_store(
     let mut frontier = Vec::new();
     let mut n = 0;
     for e in &entries {
-        let leaf = admission_leaf(&e.claim, &e.proof);
+        let leaf = admission_leaf(&e.claim, &e.proof, &e.request);
         n = append_frontier(n, &mut frontier, leaf)?;
     }
     if frontier != state_frontier {
@@ -1924,7 +1915,7 @@ fn write_derived(
     }
     let leaves: Vec<[u8; 32]> = entries
         .iter()
-        .map(|e| admission_leaf(&e.claim, &e.proof))
+        .map(|e| admission_leaf(&e.claim, &e.proof, &e.request))
         .collect();
     let mut journal_offset = 15usize;
     for (index, entry) in entries.iter().enumerate() {
@@ -2023,7 +2014,7 @@ fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Op
     let claim = decode_hex_id(head[2])?;
     let proof = decode_hex_id(head[3])?;
     let request_len: usize = head[4].parse().ok()?;
-    let request_hash = decode_hex_id(head[5])?;
+    let cached_request_hash = decode_hex_id(head[5])?;
     use std::io::{Read, Seek, SeekFrom};
     let mut journal = fs::File::open(view.join("journal")).ok()?;
     journal.seek(SeekFrom::Start(offset)).ok()?;
@@ -2031,11 +2022,11 @@ fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Op
     journal.read_exact(&mut record).ok()?;
     if record[..32] != claim || record[32..64] != proof
         || u32::from_be_bytes(record[64..68].try_into().ok()?) as usize != request_len
-        || sha256(&record[68..]) != request_hash
+        || sha256(&record[68..]) != cached_request_hash
     {
         return None;
     }
-    let mut digest = admission_leaf(&claim, &proof);
+    let mut digest = admission_leaf(&claim, &proof, &record[68..]);
     for line in lines {
         let p: Vec<_> = line.split(' ').collect();
         if p.len() != 2 {
@@ -2153,7 +2144,7 @@ fn prepare_store(
     }
     let request = read_all(candidate, MAX_PROOF_BYTES + 1)?;
     let (claim, proof, claim_node, proof_bytes, additions, _) = validate_candidate_store(prior, &request, &entries)?;
-    let leaf = admission_leaf(&claim, &proof);
+    let leaf = admission_leaf(&claim, &proof, &request);
     let next = append_frontier(count, &mut frontier, leaf)?;
     if next != ordinal || store_checkpoint(next, &frontier) != next_cp {
         return None;
@@ -2245,7 +2236,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 }
                 let request = read_all(std::path::Path::new(&args[3]), MAX_PROOF_BYTES + 1)?;
                 let (claim, proof, _, _, _, _) = validate_candidate_store(view, &request, &entries)?;
-                let next = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof))?;
+                let next = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof, &request))?;
                 Some(format!(
                     "PROPOSE claim={} proof={} checkpoint={} frontier={}\n",
                     claim.iter().map(|b| format!("{b:02x}")).collect::<String>(),
@@ -2269,13 +2260,14 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 let (claim, proof, reads) = validate_candidate_warm(view, &request, ordinal, &args[5].to_string_lossy())?;
                 Some(format!("ACCEPT claim={} proof={} mode=warm dependency_reads={} proof_replays=0 corpus_nodes_loaded={}\n",claim.iter().map(|b|format!("{b:02x}")).collect::<String>(),proof.iter().map(|b|format!("{b:02x}")).collect::<String>(),reads,reads))
             }
-            "--store-rebuild" | "--store-replay" if args.len() == 5 => {
+            "--store-rebuild" | "--store-replay" if args.len() == 6 => {
                 let ordinal = args[4].to_string_lossy().parse().ok()?;
                 reconstruct_store(
                     std::path::Path::new(&args[2]),
                     std::path::Path::new(&args[3]),
                     ordinal,
                     command == "--store-replay",
+                    &args[5].to_string_lossy(),
                 )
             }
             _ => None,
@@ -2301,6 +2293,7 @@ fn reconstruct_store(
     dest: &std::path::Path,
     ordinal: u64,
     replay: bool,
+    expected_checkpoint: &str,
 ) -> Option<String> {
     let source_entries = parse_journal(&fs::read(source.join("journal")).ok()?)?;
     if source_entries.len() as u64 != ordinal {
@@ -2343,11 +2336,12 @@ fn reconstruct_store(
                 write_sync(&p, &record)?
             }
         }
+        count = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof, &expected.request))?;
         entries.push(expected);
-        count = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof))?;
         loads += reads.max(1);
     }
     let cp = store_checkpoint(count, &frontier);
+    if cp != expected_checkpoint { return None; }
     write_sync(&dest.join("journal"), &journal_bytes(&entries)?)?;
     write_sync(&dest.join("state"), &encode_store_state(count, &frontier))?;
     write_sync(
@@ -2402,6 +2396,7 @@ fn main() {
         let leaf = admission_leaf(
             &decode_hex_id(&claim).unwrap(),
             &decode_hex_id(&proof).unwrap(),
+            &candidate,
         );
         let next_count = append_frontier(count, &mut frontier, leaf).unwrap_or_else(|| reject());
         let root = frontier_root(&frontier)

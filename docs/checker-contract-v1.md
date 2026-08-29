@@ -287,8 +287,10 @@ frontier:(level:u8 || subtree_root:32) * frontier_count
 ```
 
 Hash algorithm `01` is SHA-256 with the RFC 9162 Merkle Tree Hash shape. The
-empty tree root is `SHA256(empty)`. An admission record is
-`ASCII("WRELA-CORPUS-ADMISSION-V1") || 00 || claim_identity || proof_identity`.
+empty tree root is `SHA256(empty)`. A request digest is
+`SHA256(ASCII("WRELA-CORPUS-REQUEST-V1") || 00 || exact_checking_request)`.
+An admission record is `ASCII("WRELA-CORPUS-ADMISSION-V1") || 00 ||
+claim_identity || proof_identity || request_digest`.
 A leaf is `SHA256(00 || admission_record)`. An interior node is
 `SHA256(01 || left_root || right_root)`, recursively splitting a non-singleton
 tree at the largest power of two strictly smaller than its leaf count. The
@@ -320,9 +322,10 @@ an identical canonical candidate snapshot, its own path to an identical prior
 Certified Corpus State snapshot, and the exact same prior Corpus Root
 checkpoint. It MUST validate the state and supplied checkpoint,
 validate the candidate Proof, calculate the candidate Claim and Proof
-identities, append that exact identity pair in memory, and independently
-calculate the proposed next checkpoint. It MUST NOT modify Certified Corpus
-State. Success writes exactly:
+identities, append that exact identity pair and the digest of the exact candidate
+request to the admission record in memory, and independently calculate the
+proposed next checkpoint. It MUST NOT modify Certified Corpus State. Success
+writes exactly:
 
 ```text
 PROPOSE claim=<claim-id> proof=<proof-id> checkpoint=<next-corpus-root>
@@ -369,9 +372,9 @@ The fixed worked checkpoints are:
 | Acceptance Journal | Corpus Root |
 | --- | --- |
 | empty | `sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| canonical golden Proof | `sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07` |
-| golden, alternate | `sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87` |
-| alternate, golden | `sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6` |
+| canonical golden Proof | `sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc` |
+| golden, alternate | `sha256:2:a7ea9ad3a6c8c3dc50e304bbf48031d26ad98298216b325db26e5ec83e23a49e` |
+| alternate, golden | `sha256:2:d31b28d8d92efdb4814662cdc24317bad27f5f73a92c4341087bd7acd138ab13` |
 
 ### Durable Acceptance Journal and Checker stores
 
@@ -381,10 +384,12 @@ is `claim_identity:32 || proof_identity:32 || request_length:u32 ||
 exact_checking_request`. The request is retained so replay validates what was
 admitted rather than trusting an identity log or final-state evidence. The
 entry at position `i` is the admission record at Merkle leaf `i`; replaying
-these identity pairs through the compact-frontier algorithm above MUST produce
-the exact stored `WRCS` count, frontier, and root. A count mismatch, truncated
-entry, extra byte, changed request, changed identity, reordered entry, or replay/root mismatch
-is corrupt or stale state and MUST NOT authorize dependency reuse.
+these authenticated entries through the compact-frontier algorithm above MUST produce
+the exact stored `WRCS` count, frontier, and root. Thus the authenticated leaf,
+not any deletable index hash, commits the exact request bytes. A count mismatch,
+truncated entry, extra byte, changed request, changed identity, reordered entry,
+or replay/root mismatch is corrupt or stale state and MUST NOT authorize
+dependency reuse.
 
 Each Required Checker has a separate durable view containing:
 
@@ -435,7 +440,10 @@ compact frontiers, and caches are derived acceleration data. They may be deleted
 and rebuilt from the canonical Acceptance Journal plus canonical nodes and
 Proofs, which are the only local authority. Replay and rebuild create new fsynced
 staged Checker views and publish one atomic pointer; neither mutates a live
-generation. Rebuild MUST recalculate and compare all addresses and MUST NOT
+generation. Replay and rebuild receive the exact expected source checkpoint;
+each Checker MUST reject unless chronological reconstruction yields that same
+checkpoint and frontier, and the coordinator compares it again before publish.
+Rebuild MUST recalculate and compare all addresses and MUST NOT
 change a Formal Object, Claim, Proof, journal entry, or Corpus Root. The
 `corpus-store` black-box interface exposes `init`, `admit`,
 `checkpoint`, `validate`, `replay`, and `rebuild`; its results distinguish

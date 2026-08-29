@@ -110,21 +110,26 @@ def warm(root, candidate):
         print(agree(results, "warm dependency lookup").decode("ascii", "strict"), end="")
     finally: shutil.rmtree(snapshots, ignore_errors=True)
 def reconstruct(source, destination, mode):
-    if mode == "replay": source_generation, ordinal, _, _ = validated_current(source)
-    else: source_generation, ordinal, _ = current(source)
+    if mode == "replay": source_generation, ordinal, _, expected = validated_current(source)
+    else:
+        source_generation, ordinal, digest = current(source); expected = f"sha256:{ordinal}:{digest}"
     if os.path.lexists(destination): fail("FAILURE: destination already exists")
     os.makedirs(destination); shutil.copyfile(os.path.join(source,".checkers"),os.path.join(destination,".checkers")); staging = tempfile.mkdtemp(prefix=".generation-", dir=destination)
     try:
         action = "--store-replay" if mode == "replay" else "--store-rebuild"
-        output = agree([run(c, [action, os.path.join(source_generation, n), os.path.join(staging, n), str(ordinal)], 30) for c, n in zip(commands(), ("rust", "go"))], mode)
-        checkpoint = validate_views(staging, ordinal); match = CHECKPOINT.fullmatch(checkpoint); publish(destination, staging, ordinal, match.group(2)); print(output.decode("ascii", "strict"), end="")
+        output = agree([run(c, [action, os.path.join(source_generation, n), os.path.join(staging, n), str(ordinal), expected], 30) for c, n in zip(commands(), ("rust", "go"))], mode)
+        checkpoint = validate_views(staging, ordinal)
+        if checkpoint != expected: fail("FAILURE: reconstruction changed source checkpoint")
+        match = CHECKPOINT.fullmatch(checkpoint); publish(destination, staging, ordinal, match.group(2)); print(output.decode("ascii", "strict"), end="")
     finally:
         if os.path.isdir(staging): shutil.rmtree(staging)
 def rebuild_in_place(root):
-    source_generation, ordinal, _ = current(root); staging=tempfile.mkdtemp(prefix=".generation-",dir=root)
+    source_generation, ordinal, digest = current(root); expected=f"sha256:{ordinal}:{digest}"; staging=tempfile.mkdtemp(prefix=".generation-",dir=root)
     try:
-        output=agree([run(c,["--store-rebuild",os.path.join(source_generation,n),os.path.join(staging,n),str(ordinal)],30) for c,n in zip(commands(),("rust","go"))],"rebuild")
-        checkpoint=validate_views(staging,ordinal);match=CHECKPOINT.fullmatch(checkpoint);publish(root,staging,ordinal,match.group(2));print(output.decode("ascii","strict"),end="")
+        output=agree([run(c,["--store-rebuild",os.path.join(source_generation,n),os.path.join(staging,n),str(ordinal),expected],30) for c,n in zip(commands(),("rust","go"))],"rebuild")
+        checkpoint=validate_views(staging,ordinal)
+        if checkpoint != expected: fail("FAILURE: rebuild changed source checkpoint")
+        match=CHECKPOINT.fullmatch(checkpoint);publish(root,staging,ordinal,match.group(2));print(output.decode("ascii","strict"),end="")
     finally:
         if os.path.isdir(staging):shutil.rmtree(staging)
 def main():

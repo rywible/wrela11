@@ -20,11 +20,11 @@ fi
 
 output=$(WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
   "$repo/corpus-admit" admit "$state" "$candidate")
-expected='ADMITTED claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282 checkpoint=sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07'
+expected='ADMITTED claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282 checkpoint=sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc'
 if [ "$output" != "$expected" ]; then printf 'unexpected admission result: %s\n' "$output" >&2; exit 1; fi
 
 checkpoint=$("$repo/corpus-admit" checkpoint "$state")
-if [ "$checkpoint" != 'sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07' ]; then exit 1; fi
+if [ "$checkpoint" != 'sha256:1:59e2662fb8e717ed7c3744c645a3c25ec218bbdc61b33ca5dcf70eb0f8fe3adc' ]; then exit 1; fi
 printf '%s\n' 'conformance: unanimous Checker agreement atomically advances the Corpus Root'
 
 assert_stale_root_rejects() {
@@ -133,7 +133,7 @@ wait "$first_pid"
 wait "$second_pid"
 concurrent_root=$("$repo/corpus-admit" checkpoint "$concurrent_state")
 case "$concurrent_root" in
-  sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87|sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6) ;;
+  sha256:2:a7ea9ad3a6c8c3dc50e304bbf48031d26ad98298216b325db26e5ec83e23a49e|sha256:2:d31b28d8d92efdb4814662cdc24317bad27f5f73a92c4341087bd7acd138ab13) ;;
   *) printf 'concurrent Corpus Admissions lost, duplicated, or swapped content: %s\n' "$concurrent_root" >&2; exit 1;;
 esac
 if ! grep -q 'proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282' "$build_dir/concurrent-one.out" || \
@@ -154,8 +154,8 @@ for result in "$ab_first" "$ba_second"; do case "$result" in *'claim=8113b8df46f
 for result in "$ab_second" "$ba_first"; do case "$result" in *'claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=f2e0eab969b5b7465d54c4d353caef276fa3f4196ec178676f2f1152279368d5'*) ;; *) exit 1;; esac; done
 root_ab=$("$repo/corpus-admit" checkpoint "$state_ab")
 root_ba=$("$repo/corpus-admit" checkpoint "$state_ba")
-if [ "$root_ab" != 'sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87' ] || \
-   [ "$root_ba" != 'sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6' ]; then
+if [ "$root_ab" != 'sha256:2:a7ea9ad3a6c8c3dc50e304bbf48031d26ad98298216b325db26e5ec83e23a49e' ] || \
+   [ "$root_ba" != 'sha256:2:d31b28d8d92efdb4814662cdc24317bad27f5f73a92c4341087bd7acd138ab13' ]; then
   printf 'unexpected ordered history roots: ab=%s ba=%s\n' "$root_ab" "$root_ba" >&2
   exit 1
 fi
@@ -199,7 +199,7 @@ if [ "$canonical_status" -ne 0 ] || [ "$alias_status" -ne 0 ]; then
   printf 'symlink-parent/.. alias did not share canonical serialization: canonical=%s alias=%s\n' "$canonical_status" "$alias_status" >&2; exit 1
 fi
 case "$parent_root" in
-  sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87|sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6) ;;
+  sha256:2:a7ea9ad3a6c8c3dc50e304bbf48031d26ad98298216b325db26e5ec83e23a49e|sha256:2:d31b28d8d92efdb4814662cdc24317bad27f5f73a92c4341087bd7acd138ab13) ;;
   *) printf 'symlink-parent/.. alias lost an update: %s\n' "$parent_root" >&2; exit 1;;
 esac
 if ! grep -q 'proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282' "$build_dir/canonical-parent.out" || \
@@ -231,7 +231,7 @@ fi
 WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
   "$repo/corpus-admit" admit "$large_state" "$candidate" >/dev/null
 if [ "$(wc -c <"$large_state" | tr -d ' ')" -ne 86 ] || \
-   [ "$("$repo/corpus-admit" checkpoint "$large_state")" != 'sha256:9223372036854775808:a34fdcd2fac4de9c16466f370f8fa2bb3d6c872921dea548f75bf8981287fe5f' ]; then
+   [ "$("$repo/corpus-admit" checkpoint "$large_state")" != 'sha256:9223372036854775808:66dececf93baa73349f85a50e2600855032e0024bd648d51172b3be18a09d824' ]; then
   printf '%s\n' 'large-history append did work proportional to prior leaves' >&2; exit 1
 fi
 printf '%s\n' 'conformance: large-history admission reads and updates only O(log leaf-count) frontier state'

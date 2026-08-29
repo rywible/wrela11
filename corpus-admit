@@ -29,14 +29,15 @@ def frontier_root(frontier):
     return root
 
 
-def leaf(claim, proof):
-    record = b"WRELA-CORPUS-ADMISSION-V1\x00" + claim + proof
+def leaf(claim, proof, request):
+    request_hash = hashlib.sha256(b"WRELA-CORPUS-REQUEST-V1\x00" + request).digest()
+    record = b"WRELA-CORPUS-ADMISSION-V1\x00" + claim + proof + request_hash
     return hashlib.sha256(b"\x00" + record).digest()
 
 
-def append_frontier(count, frontier, claim, proof):
+def append_frontier(count, frontier, claim, proof, request):
     updated = dict(frontier)
-    carry = leaf(claim, proof)
+    carry = leaf(claim, proof, request)
     level = 0
     while count & (1 << level):
         carry = hashlib.sha256(b"\x01" + updated.pop(level) + carry).digest()
@@ -208,7 +209,7 @@ def main():
     claim, proof, proposed, count, _root = match.groups()
     if int(count) != count_before + 1:
         fail("FAILURE: malformed unanimous Checker response")
-    next_count, next_frontier = append_frontier(count_before, frontier, bytes.fromhex(claim), bytes.fromhex(proof))
+    next_count, next_frontier = append_frontier(count_before, frontier, bytes.fromhex(claim), bytes.fromhex(proof), candidate_bytes)
     expected_bytes = encode(next_count, next_frontier)
     _, _, expected = decode(expected_bytes)
     if proposed != expected:

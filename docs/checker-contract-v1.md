@@ -124,11 +124,14 @@ The following inclusive limits are part of version 1:
 | assumptions in one context | 256 |
 | Proof Tape steps | 65,536 |
 | canonical bytes in one judgment prefix | 65,536 |
-| sum of canonical judgment-prefix lengths across a tape | 16,777,216 |
+| sum of canonical judgment-prefix lengths across a tape | 524,288 |
 
 Zero steps REJECTS. Exceeding any limit REJECTS before allocation based on the
-offending count or length. Input streams are read through a 1,048,577-byte
-bound, so an unbounded stream is not consumed to completion.
+offending count or length. Each step's judgment prefix is first traversed
+without constructing a formula or context representation; its per-judgment and
+cumulative byte limits are checked before that representation is allocated.
+Input streams are read through a 1,048,577-byte bound, so an unbounded stream
+is not consumed to completion.
 
 ## Content identities
 

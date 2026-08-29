@@ -133,71 +133,173 @@ positive = {
 }
 
 
-# Each rule has a vector whose declared judgment or rule arguments violate that
-# rule. The shared process-level oracle is simply REJECT.
-negative = {
-    "assumption-bad-conclusion": proof(CLOSED_EQ, [step(1, 0, [CLOSED_MEM], CLOSED_EQ, u32(0))]),
-    "weakening-invalid-context": proof(CLOSED_EQ, [
-        step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-        step(2, 0, [CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0) + CLOSED_MEM),
-    ]),
-    "contraction-invalid-context": proof(CLOSED_EQ, [
+# Each rule mutation is paired with a process-level accepting control. The pair
+# shares valid setup and a valid closed golden tail. Consequently, relaxing the
+# named rule check is the only way its mutant can change from REJECT to ACCEPT;
+# the generic final-judgment gate cannot hide an insensitive vector.
+rule_mutations = {
+    "assumption-bad-conclusion": (
+        with_golden([step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0))]),
+        with_golden([step(1, 0, [CLOSED_EQ], CLOSED_MEM, u32(0))]),
+    ),
+    "weakening-invalid-context": (
+        with_golden([
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(2, 0, [CLOSED_MEM, CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0) + CLOSED_MEM),
+        ]),
+        with_golden([
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(2, 0, [CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0) + CLOSED_MEM),
+        ]),
+    ),
+    "contraction-invalid-context": (
+        with_golden([
+            step(1, 0, [CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(3, 0, [CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0)),
+        ]),
+        with_golden([
+            step(1, 0, [CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(3, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0) + u32(0)),
+        ]),
+    ),
+    "exchange-invalid-context": (
+        with_golden([
+            step(1, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0)),
+            step(4, 0, [CLOSED_MEM, CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0)),
+        ]),
+        with_golden([
+            step(1, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0)),
+            step(4, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0) + u32(0)),
+        ]),
+    ),
+    "falsity-elimination-bad-premise": (
+        with_golden([
+            step(1, 0, [FALSE, CLOSED_EQ], FALSE, u32(0)),
+            step(1, 0, [FALSE, CLOSED_EQ], CLOSED_EQ, u32(1)),
+            step(5, 0, [FALSE, CLOSED_EQ], CLOSED_MEM, u32(0)),
+        ]),
+        with_golden([
+            step(1, 0, [FALSE, CLOSED_EQ], FALSE, u32(0)),
+            step(1, 0, [FALSE, CLOSED_EQ], CLOSED_EQ, u32(1)),
+            step(5, 0, [FALSE, CLOSED_EQ], CLOSED_MEM, u32(1)),
+        ]),
+    ),
+    "implication-introduction-bad-context": (
+        with_golden([
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(6, 0, [], implies(CLOSED_EQ, CLOSED_EQ), u32(0)),
+        ]),
+        with_golden([
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(6, 0, [CLOSED_EQ], implies(CLOSED_EQ, CLOSED_EQ), u32(0)),
+        ]),
+    ),
+    "implication-elimination-bad-conclusion": (
+        with_golden([
+            *golden_tail(),
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(6, 0, [], implies(CLOSED_EQ, CLOSED_EQ), u32(2)),
+            step(7, 0, [], CLOSED_EQ, u32(3) + u32(1)),
+        ]),
+        with_golden([
+            *golden_tail(),
+            step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+            step(6, 0, [], implies(CLOSED_EQ, CLOSED_EQ), u32(2)),
+            step(7, 0, [], CLOSED_MEM, u32(3) + u32(1)),
+        ]),
+    ),
+    "classical-bad-premise": (
+        with_golden([
+            step(1, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], NOT_NOT_CLOSED_EQ, u32(0)),
+            step(1, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(1)),
+            step(8, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(0)),
+        ]),
+        with_golden([
+            step(1, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], NOT_NOT_CLOSED_EQ, u32(0)),
+            step(1, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(1)),
+            step(8, 0, [NOT_NOT_CLOSED_EQ, CLOSED_EQ], CLOSED_EQ, u32(1)),
+        ]),
+    ),
+    "universal-introduction-invalid-lifted-context": (
+        with_golden([
+            step(11, 1, [CLOSED_EQ], equal(var(0), var(0)), var(0)),
+            step(9, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
+        ]),
+        with_golden([
+            step(11, 1, [CLOSED_EQ], equal(var(0), var(0)), var(0)),
+            step(9, 0, [CLOSED_MEM], CLOSED_EQ, u32(0)),
+        ]),
+    ),
+    "universal-elimination-bad-conclusion": (
+        with_golden([
+            step(11, 2, [], equal(var(0), var(0)), var(0)),
+            step(9, 1, [], forall(equal(var(0), var(0))), u32(0)),
+            step(10, 1, [], equal(var(0), var(0)), u32(1) + var(0)),
+        ]),
+        with_golden([
+            step(11, 2, [], equal(var(0), var(0)), var(0)),
+            step(9, 1, [], forall(equal(var(0), var(0))), u32(0)),
+            step(10, 1, [], member(var(0), var(0)), u32(1) + var(0)),
+        ]),
+    ),
+    "equality-reflexivity-bad-conclusion": (
+        with_golden([step(11, 2, [], equal(var(0), var(0)), var(0))]),
+        with_golden([step(11, 2, [], equal(var(0), var(1)), var(0))]),
+    ),
+    "equality-symmetry-bad-conclusion": (
+        with_golden([
+            step(1, 2, [equal(var(0), var(1))], equal(var(0), var(1)), u32(0)),
+            step(12, 2, [equal(var(0), var(1))], equal(var(1), var(0)), u32(0)),
+        ]),
+        with_golden([
+            step(1, 2, [equal(var(0), var(1))], equal(var(0), var(1)), u32(0)),
+            step(12, 2, [equal(var(0), var(1))], equal(var(0), var(0)), u32(0)),
+        ]),
+    ),
+    "equality-transitivity-bad-premises": (
+        with_golden([
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(1)), u32(0)),
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(1), var(0)), u32(1)),
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(0)), u32(2)),
+            step(13, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(0)), u32(0) + u32(1)),
+        ]),
+        with_golden([
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(1)), u32(0)),
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(1), var(0)), u32(1)),
+            step(1, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(0)), u32(2)),
+            step(13, 2, [equal(var(0), var(1)), equal(var(1), var(0)), equal(var(0), var(0))], equal(var(0), var(0)), u32(0) + u32(2)),
+        ]),
+    ),
+    "equality-substitution-capture": (
+        with_golden([
+            step(1, 2, CAPTURE_CONTEXT, equal(var(0), var(1)), u32(0)),
+            step(1, 2, CAPTURE_CONTEXT, CAPTURE_LEFT, u32(1)),
+            step(14, 2, CAPTURE_CONTEXT, CAPTURE_RIGHT, u32(0) + u32(1) + CAPTURE_TEMPLATE),
+        ]),
+        with_golden([
+            step(1, 2, CAPTURE_CONTEXT, equal(var(0), var(1)), u32(0)),
+            step(1, 2, CAPTURE_CONTEXT, CAPTURE_LEFT, u32(1)),
+            step(14, 2, CAPTURE_CONTEXT, CAPTURE_LEFT, u32(0) + u32(1) + CAPTURE_TEMPLATE),
+        ]),
+    ),
+}
+
+assert len(rule_mutations) == 14
+
+for name, (control, _) in rule_mutations.items():
+    positive["mutation-control-" + name] = control
+
+negative = {name: mutant for name, (_, mutant) in rule_mutations.items()}
+negative.update({
+    "exchange-extreme-index": with_golden([
         step(1, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0)),
-        step(3, 0, [CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0)),
-    ]),
-    "exchange-invalid-context": proof(CLOSED_EQ, [
-        step(1, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0)),
-        step(4, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0) + u32(0)),
-    ]),
-    "falsity-elimination-bad-premise": proof(CLOSED_EQ, [
-        step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-        step(5, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-    ]),
-    "implication-introduction-bad-context": proof(implies(CLOSED_EQ, CLOSED_EQ), [
-        step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-        step(6, 0, [CLOSED_EQ], implies(CLOSED_EQ, CLOSED_EQ), u32(0)),
-    ]),
-    "implication-elimination-bad-conclusion": proof(CLOSED_MEM, [
-        *golden_tail(),
-        step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-        step(6, 0, [], implies(CLOSED_EQ, CLOSED_EQ), u32(2)),
-        step(7, 0, [], CLOSED_MEM, u32(3) + u32(1)),
-    ]),
-    "classical-bad-premise": proof(CLOSED_EQ, [
-        step(1, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-        step(8, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-    ]),
-    "universal-introduction-invalid-lifted-context": with_golden([
-        step(1, 1, [equal(var(0), var(0))], equal(var(0), var(0)), u32(0)),
-        step(9, 0, [CLOSED_EQ], CLOSED_EQ, u32(0)),
-    ]),
-    "universal-elimination-bad-conclusion": proof(CLOSED_EQ, [
-        step(11, 2, [], equal(var(0), var(0)), var(0)),
-        step(9, 1, [], forall(equal(var(0), var(0))), u32(0)),
-        step(10, 1, [], member(var(0), var(0)), u32(1) + var(0)),
-    ]),
-    "equality-reflexivity-bad-conclusion": with_golden([
-        step(11, 2, [], equal(var(0), var(1)), var(0)),
-    ]),
-    "equality-symmetry-bad-conclusion": proof(CLOSED_EQ, [
-        step(11, 1, [], equal(var(0), var(0)), var(0)),
-        step(12, 1, [], member(var(0), var(0)), u32(0)),
-    ]),
-    "equality-transitivity-bad-premises": proof(CLOSED_EQ, [
-        step(11, 2, [], equal(var(0), var(0)), var(0)),
-        step(11, 2, [], equal(var(1), var(1)), var(1)),
-        step(13, 2, [], equal(var(0), var(1)), u32(0) + u32(1)),
-    ]),
-    "equality-substitution-capture": with_golden([
-        step(1, 2, CAPTURE_CONTEXT, equal(var(0), var(1)), u32(0)),
-        step(1, 2, CAPTURE_CONTEXT, CAPTURE_LEFT, u32(1)),
-        step(14, 2, CAPTURE_CONTEXT, CAPTURE_LEFT, u32(0) + u32(1) + CAPTURE_TEMPLATE),
+        step(4, 0, [CLOSED_MEM, CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0xffffffff)),
     ]),
     "out-of-scope-index": proof(CLOSED_EQ, [step(11, 1, [], equal(var(1), var(1)), var(1))]),
     "forward-reference": proof(CLOSED_EQ, [step(5, 0, [], CLOSED_EQ, u32(1))]),
     "context-limit": proof(CLOSED_EQ, [step(1, 0, [CLOSED_EQ] * 257, CLOSED_EQ, u32(0))]),
     "tape-length-limit": proof_with_count(CLOSED_EQ, 65537),
-}
+})
 
 too_deep = equal(var(0), var(0))
 for _ in range(64):
@@ -206,10 +308,23 @@ negative["formula-depth-limit"] = proof(too_deep, [step(1, 0, [too_deep], too_de
 large_closed = CLOSED_EQ
 for _ in range(50):
     large_closed = implies(CLOSED_EQ, large_closed)
+large_judgment = judgment(0, [large_closed] * 40, large_closed)
+assert len(large_judgment) > 65_536
 negative["intermediate-judgment-limit"] = proof(
     large_closed,
-    [step(1, 0, [large_closed] * 40, large_closed, u32(0))],
+    [node(1, large_judgment + u32(0))],
 )
+
+cumulative_closed = CLOSED_EQ
+for _ in range(35):
+    cumulative_closed = implies(CLOSED_EQ, cumulative_closed)
+cumulative_context = [cumulative_closed] * 35
+cumulative_judgment = judgment(0, cumulative_context, cumulative_closed)
+assert len(cumulative_judgment) <= 65_536
+assert len(cumulative_judgment) * 13 > 524_288
+cumulative_steps = [node(1, cumulative_judgment + u32(0)) for _ in range(13)]
+negative["cumulative-judgment-limit"] = with_golden(cumulative_steps)
+assert len(negative["cumulative-judgment-limit"]) <= 1_048_576
 
 
 def content_id(domain, content):

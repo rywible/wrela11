@@ -13,7 +13,7 @@ const maxProofBytes = 1 << 20
 const maxFormulaDepth = 64
 const maxContextSize = 256
 const maxTapeLength = 65536
-const maxIntermediateBytes = 16 << 20
+const maxTapeJudgmentBytes = 512 << 10
 const maxJudgmentBytes = 65536
 
 func reject() {
@@ -32,8 +32,18 @@ func node(data []byte) (byte, []byte, int, bool) {
 	return data[0], data[5:n], int(n), true
 }
 
+type formulaTag byte
+
+const (
+	membershipFormula  formulaTag = 2
+	equalityFormula    formulaTag = 3
+	falsityFormula     formulaTag = 4
+	implicationFormula formulaTag = 5
+	universalFormula   formulaTag = 6
+)
+
 type formula struct {
-	kind      byte
+	kind      formulaTag
 	leftTerm  uint32
 	rightTerm uint32
 	left      *formula
@@ -57,8 +67,9 @@ func parseFormula(data []byte, scope uint32, level int) (*formula, int, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	switch tag {
-	case 2, 3:
+	kind := formulaTag(tag)
+	switch kind {
+	case membershipFormula, equalityFormula:
 		a, an, aok := parseTerm(payload, scope)
 		if !aok {
 			return nil, 0, false
@@ -67,13 +78,13 @@ func parseFormula(data []byte, scope uint32, level int) (*formula, int, bool) {
 		if !bok || an+bn != len(payload) {
 			return nil, 0, false
 		}
-		return &formula{kind: tag, leftTerm: a, rightTerm: b}, used, true
-	case 4:
+		return &formula{kind: kind, leftTerm: a, rightTerm: b}, used, true
+	case falsityFormula:
 		if len(payload) != 0 {
 			return nil, 0, false
 		}
-		return &formula{kind: 4}, used, true
-	case 5:
+		return &formula{kind: falsityFormula}, used, true
+	case implicationFormula:
 		a, an, aok := parseFormula(payload, scope, level+1)
 		if !aok {
 			return nil, 0, false
@@ -82,8 +93,8 @@ func parseFormula(data []byte, scope uint32, level int) (*formula, int, bool) {
 		if !bok || an+bn != len(payload) {
 			return nil, 0, false
 		}
-		return &formula{kind: 5, left: a, right: b}, used, true
-	case 6:
+		return &formula{kind: implicationFormula, left: a, right: b}, used, true
+	case universalFormula:
 		if scope == ^uint32(0) {
 			return nil, 0, false
 		}
@@ -91,10 +102,63 @@ func parseFormula(data []byte, scope uint32, level int) (*formula, int, bool) {
 		if !found || n != len(payload) {
 			return nil, 0, false
 		}
-		return &formula{kind: 6, left: body}, used, true
+		return &formula{kind: universalFormula, left: body}, used, true
 	default:
 		return nil, 0, false
 	}
+}
+
+func scanTerm(data []byte, scope uint32) (int, bool) {
+	tag, payload, used, ok := node(data)
+	if !ok || tag != 1 || len(payload) != 4 {
+		return 0, false
+	}
+	return used, binary.BigEndian.Uint32(payload) < scope
+}
+
+func scanFormula(data []byte, scope uint32, level int) (int, bool) {
+	if level > maxFormulaDepth {
+		return 0, false
+	}
+	tag, payload, used, ok := node(data)
+	if !ok {
+		return 0, false
+	}
+	switch formulaTag(tag) {
+	case membershipFormula, equalityFormula:
+		left, ok := scanTerm(payload, scope)
+		if !ok {
+			return 0, false
+		}
+		right, ok := scanTerm(payload[left:], scope)
+		if !ok || left+right != len(payload) {
+			return 0, false
+		}
+	case falsityFormula:
+		if len(payload) != 0 {
+			return 0, false
+		}
+	case implicationFormula:
+		left, ok := scanFormula(payload, scope, level+1)
+		if !ok {
+			return 0, false
+		}
+		right, ok := scanFormula(payload[left:], scope, level+1)
+		if !ok || left+right != len(payload) {
+			return 0, false
+		}
+	case universalFormula:
+		if scope == ^uint32(0) {
+			return 0, false
+		}
+		body, ok := scanFormula(payload, scope+1, level+1)
+		if !ok || body != len(payload) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return used, true
 }
 
 func sameFormula(a, b *formula) bool {
@@ -102,13 +166,13 @@ func sameFormula(a, b *formula) bool {
 		return a == b
 	}
 	switch a.kind {
-	case 2, 3:
+	case membershipFormula, equalityFormula:
 		return a.leftTerm == b.leftTerm && a.rightTerm == b.rightTerm
-	case 4:
+	case falsityFormula:
 		return true
-	case 5:
+	case implicationFormula:
 		return sameFormula(a.left, b.left) && sameFormula(a.right, b.right)
-	case 6:
+	case universalFormula:
 		return sameFormula(a.left, b.left)
 	}
 	return false
@@ -156,6 +220,33 @@ func parseJudgment(data []byte) (*judgment, int, bool) {
 	return &judgment{depth: depth, assumptions: context, conclusion: conclusion}, offset, true
 }
 
+func scanJudgment(data []byte) (int, bool) {
+	offset := 0
+	depth, ok := readU32(data, &offset)
+	if !ok {
+		return 0, false
+	}
+	count, ok := readU32(data, &offset)
+	if !ok || count > maxContextSize {
+		return 0, false
+	}
+	for n := uint32(0); n < count; n++ {
+		used, found := scanFormula(data[offset:], depth, 1)
+		if !found {
+			return 0, false
+		}
+		offset += used
+		if offset > maxJudgmentBytes {
+			return 0, false
+		}
+	}
+	used, found := scanFormula(data[offset:], depth, 1)
+	if !found {
+		return 0, false
+	}
+	return offset + used, true
+}
+
 func sameContext(a, b []*formula) bool {
 	if len(a) != len(b) {
 		return false
@@ -184,7 +275,7 @@ func liftTerm(index, amount, cutoff uint32) (uint32, bool) {
 
 func liftFormula(f *formula, amount, cutoff uint32) (*formula, bool) {
 	switch f.kind {
-	case 2, 3:
+	case membershipFormula, equalityFormula:
 		a, ok := liftTerm(f.leftTerm, amount, cutoff)
 		if !ok {
 			return nil, false
@@ -194,9 +285,9 @@ func liftFormula(f *formula, amount, cutoff uint32) (*formula, bool) {
 			return nil, false
 		}
 		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
-	case 4:
-		return &formula{kind: 4}, true
-	case 5:
+	case falsityFormula:
+		return &formula{kind: falsityFormula}, true
+	case implicationFormula:
 		a, ok := liftFormula(f.left, amount, cutoff)
 		if !ok {
 			return nil, false
@@ -205,13 +296,13 @@ func liftFormula(f *formula, amount, cutoff uint32) (*formula, bool) {
 		if !ok {
 			return nil, false
 		}
-		return &formula{kind: 5, left: a, right: b}, true
-	case 6:
+		return &formula{kind: implicationFormula, left: a, right: b}, true
+	case universalFormula:
 		if cutoff == ^uint32(0) {
 			return nil, false
 		}
 		body, ok := liftFormula(f.left, amount, cutoff+1)
-		return &formula{kind: 6, left: body}, ok
+		return &formula{kind: universalFormula, left: body}, ok
 	}
 	return nil, false
 }
@@ -228,7 +319,7 @@ func substituteTerm(index, replacement, binders uint32) (uint32, bool) {
 
 func substituteFormula(f *formula, replacement, binders uint32) (*formula, bool) {
 	switch f.kind {
-	case 2, 3:
+	case membershipFormula, equalityFormula:
 		a, ok := substituteTerm(f.leftTerm, replacement, binders)
 		if !ok {
 			return nil, false
@@ -238,9 +329,9 @@ func substituteFormula(f *formula, replacement, binders uint32) (*formula, bool)
 			return nil, false
 		}
 		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
-	case 4:
-		return &formula{kind: 4}, true
-	case 5:
+	case falsityFormula:
+		return &formula{kind: falsityFormula}, true
+	case implicationFormula:
 		a, ok := substituteFormula(f.left, replacement, binders)
 		if !ok {
 			return nil, false
@@ -249,13 +340,13 @@ func substituteFormula(f *formula, replacement, binders uint32) (*formula, bool)
 		if !ok {
 			return nil, false
 		}
-		return &formula{kind: 5, left: a, right: b}, true
-	case 6:
+		return &formula{kind: implicationFormula, left: a, right: b}, true
+	case universalFormula:
 		if binders == ^uint32(0) {
 			return nil, false
 		}
 		body, ok := substituteFormula(f.left, replacement, binders+1)
-		return &formula{kind: 6, left: body}, ok
+		return &formula{kind: universalFormula, left: body}, ok
 	}
 	return nil, false
 }
@@ -283,22 +374,23 @@ func checkProof(data []byte) ([]byte, bool) {
 	}
 	rest := payload[claimN+4:]
 	steps := make([]*judgment, 0, count)
-	intermediateBytes := 0
+	tapeJudgmentBytes := 0
 	for i := uint32(0); i < count; i++ {
 		rule, body, used, found := node(rest)
 		if !found {
 			return nil, false
 		}
 		rest = rest[used:]
+		judgmentBytes, found := scanJudgment(body)
+		if !found || judgmentBytes > maxJudgmentBytes {
+			return nil, false
+		}
+		tapeJudgmentBytes += judgmentBytes
+		if tapeJudgmentBytes > maxTapeJudgmentBytes {
+			return nil, false
+		}
 		j, offset, found := parseJudgment(body)
-		if !found {
-			return nil, false
-		}
-		if offset > maxJudgmentBytes {
-			return nil, false
-		}
-		intermediateBytes += offset
-		if intermediateBytes > maxIntermediateBytes {
+		if !found || offset != judgmentBytes {
 			return nil, false
 		}
 		readPrior := func() (*judgment, bool) {
@@ -355,7 +447,7 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			at, ok := readU32(body, &offset)
-			if !ok || at+1 >= uint32(len(p.assumptions)) {
+			if !ok || at >= uint32(len(p.assumptions)) || uint64(at)+1 >= uint64(len(p.assumptions)) {
 				return nil, false
 			}
 			expected := append([]*formula{}, p.assumptions...)
@@ -365,12 +457,12 @@ func checkProof(data []byte) ([]byte, bool) {
 			}
 		case 5:
 			p, ok := readPrior()
-			if !ok || offset != len(body) || !sameFrame(p, j) || p.conclusion.kind != 4 {
+			if !ok || offset != len(body) || !sameFrame(p, j) || p.conclusion.kind != falsityFormula {
 				return nil, false
 			}
 		case 6:
 			p, ok := readPrior()
-			if !ok || j.conclusion.kind != 5 {
+			if !ok || j.conclusion.kind != implicationFormula {
 				return nil, false
 			}
 			expected := append([]*formula{}, j.assumptions...)
@@ -384,7 +476,7 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			minor, ok := readPrior()
-			if !ok || major.conclusion.kind != 5 {
+			if !ok || major.conclusion.kind != implicationFormula {
 				return nil, false
 			}
 			if offset != len(body) || !sameFrame(major, j) || !sameFrame(minor, j) || !sameFormula(minor.conclusion, major.conclusion.left) || !sameFormula(j.conclusion, major.conclusion.right) {
@@ -392,7 +484,7 @@ func checkProof(data []byte) ([]byte, bool) {
 			}
 		case 8:
 			p, ok := readPrior()
-			if !ok || p.conclusion.kind != 5 || p.conclusion.right.kind != 4 || p.conclusion.left.kind != 5 || p.conclusion.left.right.kind != 4 {
+			if !ok || p.conclusion.kind != implicationFormula || p.conclusion.right.kind != falsityFormula || p.conclusion.left.kind != implicationFormula || p.conclusion.left.right.kind != falsityFormula {
 				return nil, false
 			}
 			if offset != len(body) || !sameFrame(p, j) || !sameFormula(p.conclusion.left.left, j.conclusion) {
@@ -400,7 +492,7 @@ func checkProof(data []byte) ([]byte, bool) {
 			}
 		case 9:
 			p, ok := readPrior()
-			if !ok || j.conclusion.kind != 6 || j.depth == ^uint32(0) {
+			if !ok || j.conclusion.kind != universalFormula || j.depth == ^uint32(0) {
 				return nil, false
 			}
 			expected := make([]*formula, 0, len(j.assumptions))
@@ -416,7 +508,7 @@ func checkProof(data []byte) ([]byte, bool) {
 			}
 		case 10:
 			p, ok := readPrior()
-			if !ok || p.conclusion.kind != 6 {
+			if !ok || p.conclusion.kind != universalFormula {
 				return nil, false
 			}
 			term, n, ok := parseTerm(body[offset:], j.depth)
@@ -434,12 +526,12 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			offset += n
-			if offset != len(body) || j.conclusion.kind != 3 || j.conclusion.leftTerm != term || j.conclusion.rightTerm != term {
+			if offset != len(body) || j.conclusion.kind != equalityFormula || j.conclusion.leftTerm != term || j.conclusion.rightTerm != term {
 				return nil, false
 			}
 		case 12:
 			p, ok := readPrior()
-			if !ok || p.conclusion.kind != 3 || j.conclusion.kind != 3 {
+			if !ok || p.conclusion.kind != equalityFormula || j.conclusion.kind != equalityFormula {
 				return nil, false
 			}
 			if offset != len(body) || !sameFrame(p, j) || j.conclusion.leftTerm != p.conclusion.rightTerm || j.conclusion.rightTerm != p.conclusion.leftTerm {
@@ -451,7 +543,7 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			b, ok := readPrior()
-			if !ok || a.conclusion.kind != 3 || b.conclusion.kind != 3 || j.conclusion.kind != 3 {
+			if !ok || a.conclusion.kind != equalityFormula || b.conclusion.kind != equalityFormula || j.conclusion.kind != equalityFormula {
 				return nil, false
 			}
 			if offset != len(body) || !sameFrame(a, j) || !sameFrame(b, j) || a.conclusion.rightTerm != b.conclusion.leftTerm || j.conclusion.leftTerm != a.conclusion.leftTerm || j.conclusion.rightTerm != b.conclusion.rightTerm {
@@ -463,7 +555,7 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			property, ok := readPrior()
-			if !ok || eq.conclusion.kind != 3 || j.depth == ^uint32(0) {
+			if !ok || eq.conclusion.kind != equalityFormula || j.depth == ^uint32(0) {
 				return nil, false
 			}
 			template, n, ok := parseFormula(body[offset:], j.depth+1, 1)

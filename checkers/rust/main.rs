@@ -4,7 +4,7 @@ const MAX_PROOF_BYTES: u64 = 1 << 20;
 const MAX_FORMULA_DEPTH: u32 = 64;
 const MAX_CONTEXT_SIZE: usize = 256;
 const MAX_TAPE_LENGTH: u32 = 65_536;
-const MAX_INTERMEDIATE_BYTES: usize = 16 << 20;
+const MAX_TAPE_JUDGMENT_BYTES: usize = 512 << 10;
 const MAX_JUDGMENT_BYTES: usize = 65_536;
 
 fn reject() -> ! {
@@ -81,6 +81,36 @@ fn parse_formula(data: &[u8], scope: u32, level: u32) -> Option<(Formula, usize)
     Some((value, used))
 }
 
+fn scan_term(data: &[u8], scope: u32) -> Option<usize> {
+    let (tag, payload, used) = node(data)?;
+    if tag != 1 || payload.len() != 4 { return None; }
+    (u32::from_be_bytes(payload.try_into().ok()?) < scope).then_some(used)
+}
+
+fn scan_formula(data: &[u8], scope: u32, level: u32) -> Option<usize> {
+    if level > MAX_FORMULA_DEPTH { return None; }
+    let (tag, payload, used) = node(data)?;
+    match tag {
+        2 | 3 => {
+            let left = scan_term(payload, scope)?;
+            let right = scan_term(&payload[left..], scope)?;
+            if left + right != payload.len() { return None; }
+        }
+        4 if payload.is_empty() => {}
+        5 => {
+            let left = scan_formula(payload, scope, level + 1)?;
+            let right = scan_formula(&payload[left..], scope, level + 1)?;
+            if left + right != payload.len() { return None; }
+        }
+        6 => {
+            let inner_scope = scope.checked_add(1)?;
+            if scan_formula(payload, inner_scope, level + 1)? != payload.len() { return None; }
+        }
+        _ => return None,
+    }
+    Some(used)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Judgment {
     depth: u32,
@@ -113,6 +143,19 @@ fn parse_judgment(data: &[u8]) -> Option<(Judgment, usize)> {
     let (conclusion, used) = parse_formula(&data[offset..], depth, 1)?;
     offset = offset.checked_add(used)?;
     Some((Judgment { depth, context, conclusion }, offset))
+}
+
+fn scan_judgment(data: &[u8]) -> Option<usize> {
+    let mut offset = 0;
+    let depth = take_u32(data, &mut offset)?;
+    let count = take_u32(data, &mut offset)? as usize;
+    if count > MAX_CONTEXT_SIZE { return None; }
+    for _ in 0..count {
+        offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
+        if offset > MAX_JUDGMENT_BYTES { return None; }
+    }
+    offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
+    Some(offset)
 }
 
 fn lifted_term(term: &Term, amount: u32, cutoff: u32) -> Option<Term> {
@@ -173,14 +216,16 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
     }
     let mut rest = &payload[claim_len + 4..];
     let mut steps: Vec<Step> = Vec::with_capacity(count as usize);
-    let mut intermediate_bytes = 0usize;
+    let mut tape_judgment_bytes = 0usize;
     for i in 0..count {
         let (rule, body, used) = node(rest)?;
         rest = &rest[used..];
+        let judgment_bytes = scan_judgment(body)?;
+        if judgment_bytes > MAX_JUDGMENT_BYTES { return None; }
+        tape_judgment_bytes = tape_judgment_bytes.checked_add(judgment_bytes)?;
+        if tape_judgment_bytes > MAX_TAPE_JUDGMENT_BYTES { return None; }
         let (judgment, mut offset) = parse_judgment(body)?;
-        if offset > MAX_JUDGMENT_BYTES { return None; }
-        intermediate_bytes = intermediate_bytes.checked_add(offset)?;
-        if intermediate_bytes > MAX_INTERMEDIATE_BYTES { return None; }
+        if offset != judgment_bytes { return None; }
         let prior = |index: u32| -> Option<&Judgment> {
             (index < i).then(|| &steps[index as usize].judgment)
         };

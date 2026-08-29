@@ -56,9 +56,13 @@ assert_acceptance_agreement "$alternate" "$alternate_expected" 'distinct Proof o
 
 printf '%s\n' 'conformance: canonical and distinct Proof identities agree'
 
+mutation_controls=0
 while IFS="	" read -r disposition label vector expected; do
   case "$disposition" in
-    accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
+    accept)
+      assert_acceptance_agreement "$vector" "$expected" "$label"
+      case "$label" in mutation-control-*) mutation_controls=$((mutation_controls + 1)) ;; esac
+      ;;
     reject)
       assert_rejects "$rust_checker" "$vector" "$label"
       assert_rejects "$go_checker" "$vector" "$label"
@@ -67,7 +71,15 @@ while IFS="	" read -r disposition label vector expected; do
   esac
 done < "$vector_dir/manifest.tsv"
 
+if [ "$mutation_controls" -ne 14 ]; then
+  printf 'expected 14 accepting rule-mutation controls, found %s\n' "$mutation_controls" >&2
+  exit 1
+fi
+
 printf '%s\n' 'conformance: every primitive rule accepts and rejects identically'
+printf '%s\n' 'conformance: 14 accepting mutation controls keep rule rejections sensitive'
+printf '%s\n' 'conformance: extreme exchange index rejects without panic or divergence'
+printf '%s\n' 'conformance: per-judgment and cumulative resource regressions reject identically'
 printf '%s\n' 'conformance: scoping, substitution, context, and resource vectors agree'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do

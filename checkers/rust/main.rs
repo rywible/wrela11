@@ -11,6 +11,7 @@ const MAX_CONTEXT_SIZE: usize = 256;
 const MAX_TAPE_LENGTH: u32 = 65_536;
 const MAX_TAPE_JUDGMENT_BYTES: usize = 512 << 10;
 const MAX_JUDGMENT_BYTES: usize = 65_536;
+const MAX_JOURNAL_BYTES: usize = 16 << 20;
 
 fn reject() -> ! {
     println!("REJECT");
@@ -1427,11 +1428,7 @@ fn head_hex(value: &[u8; 32]) -> String { value.iter().map(|b|format!("{b:02x}")
 
 fn candidate_ids(bytes: &[u8]) -> Option<(String, String)> {
     if bytes.starts_with(b"WRPI") {
-        let (claim, proof) = check_persisted_input(bytes)?;
-        return Some((
-            identity(b"WRELA-CLAIM-ID-V1", &claim),
-            identity(b"WRELA-PROOF-ID-V1", &proof),
-        ));
+        return None;
     }
     if bytes.starts_with(b"WRCI") {
         let (claim, proof) = check_corpus_input(bytes)?;
@@ -1481,97 +1478,6 @@ fn decode_corpus_state_bytes(bytes: &[u8]) -> Option<(u64, Vec<(u8, [u8; 32])>)>
     Some((count, frontier))
 }
 
-fn check_persisted_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    if data.len() > MAX_PROOF_BYTES as usize
-        || data.len() < 19
-        || &data[..7] != b"WRPI\0\x01\x01"
-        || u32::from_be_bytes(data[7..11].try_into().ok()?) as usize != data.len() - 11
-    {
-        return None;
-    }
-    let payload = &data[11..];
-    let mut offset = 0usize;
-    let state_len = take_u32(payload, &mut offset)? as usize;
-    let state_end = offset.checked_add(state_len)?;
-    let (state_count, state_frontier) = decode_corpus_state_bytes(payload.get(offset..state_end)?)?;
-    offset = state_end;
-    let journal_len = take_u32(payload, &mut offset)? as usize;
-    let journal_end = offset.checked_add(journal_len)?;
-    let journal = payload.get(offset..journal_end)?;
-    offset = journal_end;
-    let journal_entries = parse_journal(journal)?;
-    if journal_entries.len() as u64 != state_count { return None; }
-    let mut accepted_claims = HashSet::new();
-    let mut replay_count = 0u64;
-    let mut replay_frontier = Vec::new();
-    for entry in journal_entries {
-        let leaf = admission_leaf(&entry.claim, &entry.proof, &entry.request);
-        replay_count = append_frontier(replay_count, &mut replay_frontier, leaf)?;
-        accepted_claims.insert(entry.claim);
-    }
-    if replay_count != state_count || replay_frontier != state_frontier {
-        return None;
-    }
-    let available_count = take_u32(payload, &mut offset)? as usize;
-    if available_count > 4096 || available_count > payload.len().saturating_sub(offset) / 37 {
-        return None;
-    }
-    let mut entries = Vec::with_capacity(available_count);
-    let mut indexes = HashMap::new();
-    for _ in 0..available_count {
-        let declared = take_id(payload, &mut offset)?;
-        if indexes.contains_key(&declared) {
-            return None;
-        }
-        let (kind, dependencies, formula, used) = parse_content_node(payload.get(offset..)?)?;
-        let content = payload[offset..offset + used].to_vec();
-        offset += used;
-        let domain = if kind == 1 {
-            b"WRELA-CLAIM-ID-V1\0".as_slice()
-        } else {
-            b"WRELA-FORMAL-OBJECT-ID-V1\0".as_slice()
-        };
-        if sha256(&[domain, content.as_slice()].concat()) != declared {
-            return None;
-        }
-        indexes.insert(declared, entries.len());
-        entries.push(CorpusEntry {
-            id: declared,
-            kind,
-            content,
-            dependencies,
-            formula,
-            evidence: None,
-        });
-    }
-    let mut accepted: HashSet<[u8; 32]> = entries
-        .iter()
-        .filter_map(|entry| accepted_claims.contains(&entry.id).then_some(entry.id))
-        .collect();
-    loop {
-        let before = accepted.len();
-        for entry in &entries {
-            if accepted.contains(&entry.id) {
-                for (kind, dependency) in &entry.dependencies {
-                    if let Some(at) = indexes.get(dependency) {
-                        let dependency_entry = entries.get(*at)?;
-                        if dependency_entry.kind != *kind {
-                            return None;
-                        }
-                        accepted.insert(*dependency);
-                    }
-                }
-            }
-        }
-        if accepted.len() == before {
-            break;
-        }
-    }
-    let proof = payload.get(offset..)?.to_vec();
-    let claim = check_corpus_proof(&proof, &entries, &indexes, &accepted)?;
-    Some((claim, proof))
-}
-
 #[derive(Clone)]
 struct JournalEntry {
     claim: [u8; 32],
@@ -1612,14 +1518,20 @@ fn journal_bytes(entries: &[JournalEntry]) -> Option<Vec<u8>> {
         out.extend_from_slice(&e.proof);
         out.extend_from_slice(&(u32::try_from(e.request.len()).ok()?).to_be_bytes());
         out.extend_from_slice(&e.request);
+        if out.len() > MAX_JOURNAL_BYTES {
+            return None;
+        }
     }
     Some(out)
 }
 fn parse_journal(data: &[u8]) -> Option<Vec<JournalEntry>> {
-    if data.len() < 15 || &data[..7] != b"WRAJ\0\x01\x01" {
+    if data.len() < 15 || data.len() > MAX_JOURNAL_BYTES || &data[..7] != b"WRAJ\0\x01\x01" {
         return None;
     }
     let count = u64::from_be_bytes(data[7..15].try_into().ok()?);
+    if count > ((data.len() - 15) / 68) as u64 {
+        return None;
+    }
     let mut at = 15;
     let mut out = Vec::new();
     for _ in 0..count {
@@ -1641,6 +1553,90 @@ fn parse_journal(data: &[u8]) -> Option<Vec<JournalEntry>> {
         return None;
     }
     Some(out)
+}
+fn read_journal_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    let before = fs::symlink_metadata(path).ok()?;
+    if !before.file_type().is_file() || before.len() > MAX_JOURNAL_BYTES as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.file_type().is_file() || opened.len() != before.len() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != opened.dev() || before.ino() != opened.ino() {
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_JOURNAL_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let after = file.metadata().ok()?;
+    let after_path = fs::symlink_metadata(path).ok()?;
+    if bytes.len() > MAX_JOURNAL_BYTES
+        || !after.file_type().is_file()
+        || !after_path.file_type().is_file()
+        || after.len() != before.len()
+        || after_path.len() != before.len()
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let stable = |other: &fs::Metadata| {
+            before.dev() == other.dev()
+                && before.ino() == other.ino()
+                && before.mode() == other.mode()
+                && before.len() == other.len()
+                && before.mtime() == other.mtime()
+                && before.mtime_nsec() == other.mtime_nsec()
+                && before.ctime() == other.ctime()
+                && before.ctime_nsec() == other.ctime_nsec()
+        };
+        if !stable(&after) || !stable(&after_path) {
+            return None;
+        }
+    }
+    Some(bytes)
+}
+
+fn parse_canonical_u64(value: &std::ffi::OsStr) -> Option<u64> {
+    let text = value.to_str()?;
+    let bytes = text.as_bytes();
+    if bytes.is_empty()
+        || (bytes[0] == b'0' && bytes.len() != 1)
+        || (bytes[0] != b'0' && !(b'1'..=b'9').contains(&bytes[0]))
+        || bytes[1..].iter().any(|byte| !byte.is_ascii_digit())
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn is_current_checker_view(view: &std::path::Path, checker: &str) -> Option<()> {
+    let canonical_view = fs::canonicalize(view).ok()?;
+    if canonical_view.file_name()?.to_str()? != checker {
+        return None;
+    }
+    let generation = canonical_view.parent()?;
+    let generation_name = generation.file_name()?.to_str()?;
+    if !generation_name.starts_with("generation-") {
+        return None;
+    }
+    let root = generation.parent()?;
+    let current = root.join("current");
+    if !fs::symlink_metadata(&current).ok()?.file_type().is_symlink()
+        || fs::canonicalize(current).ok()? != generation
+    {
+        return None;
+    }
+    Some(())
 }
 fn write_sync(path: &std::path::Path, data: &[u8]) -> Option<()> {
     use std::io::Write;
@@ -1726,7 +1722,7 @@ fn validate_store(
     view: &std::path::Path,
     ordinal: u64,
 ) -> Option<(Vec<JournalEntry>, u64, Vec<(u8, [u8; 32])>, String)> {
-    let entries = parse_journal(&fs::read(view.join("journal")).ok()?)?;
+    let entries = parse_journal(&read_journal_file(&view.join("journal"))?)?;
     if entries.len() as u64 != ordinal {
         return None;
     }
@@ -2207,7 +2203,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
         match command.as_ref() {
             "--store-init" if args.len() == 4 => {
                 let view = std::path::Path::new(&args[2]);
-                let ordinal = args[3].to_string_lossy().parse::<u64>().ok()?;
+                let ordinal = parse_canonical_u64(&args[3])?;
                 if ordinal != 0 {
                     return None;
                 }
@@ -2224,7 +2220,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 Some(cp + "\n")
             }
             "--store-validate" if args.len() == 4 => {
-                let o = args[3].to_string_lossy().parse().ok()?;
+                let o = parse_canonical_u64(&args[3])?;
                 Some(validate_store(std::path::Path::new(&args[2]), o)?.3 + "\n")
             }
             "--store-propose" if args.len() == 5 => {
@@ -2251,17 +2247,18 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 &args[4].to_string_lossy(),
                 &args[5].to_string_lossy(),
                 std::path::Path::new(&args[6]),
-                args[7].to_string_lossy().parse().ok()?,
+                parse_canonical_u64(&args[7])?,
             ),
             "--store-warm" if args.len() == 6 => {
-                let ordinal = args[4].to_string_lossy().parse().ok()?;
+                let ordinal = parse_canonical_u64(&args[4])?;
                 let view = std::path::Path::new(&args[2]);
+                is_current_checker_view(view, "rust")?;
                 let request = read_all(std::path::Path::new(&args[3]), MAX_PROOF_BYTES + 1)?;
                 let (claim, proof, reads) = validate_candidate_warm(view, &request, ordinal, &args[5].to_string_lossy())?;
                 Some(format!("ACCEPT claim={} proof={} mode=warm dependency_reads={} proof_replays=0 corpus_nodes_loaded={}\n",claim.iter().map(|b|format!("{b:02x}")).collect::<String>(),proof.iter().map(|b|format!("{b:02x}")).collect::<String>(),reads,reads))
             }
             "--store-rebuild" | "--store-replay" if args.len() == 6 => {
-                let ordinal = args[4].to_string_lossy().parse().ok()?;
+                let ordinal = parse_canonical_u64(&args[4])?;
                 reconstruct_store(
                     std::path::Path::new(&args[2]),
                     std::path::Path::new(&args[3]),
@@ -2280,7 +2277,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
     true
 }
 fn entries_ordinal(view: &std::path::Path) -> Option<u64> {
-    Some(parse_journal(&fs::read(view.join("journal")).ok()?)?.len() as u64)
+    Some(parse_journal(&read_journal_file(&view.join("journal"))?)?.len() as u64)
 }
 fn count_identities(view: &std::path::Path) -> Option<usize> {
     Some(
@@ -2295,7 +2292,7 @@ fn reconstruct_store(
     replay: bool,
     expected_checkpoint: &str,
 ) -> Option<String> {
-    let source_entries = parse_journal(&fs::read(source.join("journal")).ok()?)?;
+    let source_entries = parse_journal(&read_journal_file(&source.join("journal"))?)?;
     if source_entries.len() as u64 != ordinal {
         return None;
     }
@@ -2433,13 +2430,7 @@ fn main() {
         return;
     }
     if bytes.starts_with(b"WRPI") {
-        let (claim, proof) = check_persisted_input(&bytes).unwrap_or_else(|| reject());
-        println!(
-            "ACCEPT claim={} proof={}",
-            identity(b"WRELA-CLAIM-ID-V1", &claim),
-            identity(b"WRELA-PROOF-ID-V1", &proof)
-        );
-        return;
+        reject();
     }
     if bytes.starts_with(b"WRCI") {
         let (claim, proof) = check_corpus_input(&bytes).unwrap_or_else(|| reject());

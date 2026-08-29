@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ const maxContextSize = 256
 const maxTapeLength = 65536
 const maxTapeJudgmentBytes = 512 << 10
 const maxJudgmentBytes = 65536
+const maxJournalBytes = 16 << 20
 
 func reject() {
 	fmt.Println("REJECT")
@@ -1463,11 +1465,7 @@ func appendFrontier(count uint64, frontier []frontierEntry, carry [32]byte) (uin
 
 func candidateIDs(b []byte) (string, string, bool) {
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'P', 'I'}) {
-		claim, proof, ok := checkPersistedInput(b)
-		if !ok {
-			return "", "", false
-		}
-		return identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof), true
+		return "", "", false
 	}
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {
 		claim, proof, ok := checkCorpusInput(b)
@@ -1506,116 +1504,6 @@ func decodeCorpusStateBytes(b []byte) (uint64, []frontierEntry, bool) {
 	return count, frontier, bytes.Equal(root[:], b[20:52])
 }
 
-func checkPersistedInput(data []byte) ([]byte, []byte, bool) {
-	if len(data) > maxProofBytes || len(data) < 19 || !bytes.Equal(data[:7], []byte{'W', 'R', 'P', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
-		return nil, nil, false
-	}
-	p := data[11:]
-	offset := 0
-	stateLen, ok := readU32(p, &offset)
-	if !ok || uint64(offset)+uint64(stateLen) > uint64(len(p)) {
-		return nil, nil, false
-	}
-	stateCount, stateFrontier, ok := decodeCorpusStateBytes(p[offset : offset+int(stateLen)])
-	if !ok {
-		return nil, nil, false
-	}
-	offset += int(stateLen)
-	journalLen, ok := readU32(p, &offset)
-	if !ok || uint64(offset)+uint64(journalLen) > uint64(len(p)) {
-		return nil, nil, false
-	}
-	journal := p[offset : offset+int(journalLen)]
-	offset += int(journalLen)
-	journalEntries, ok := parseJournal(journal)
-	if !ok || uint64(len(journalEntries)) != stateCount {
-		return nil, nil, false
-	}
-	acceptedClaims := map[[32]byte]bool{}
-	replayCount := uint64(0)
-	replayFrontier := []frontierEntry{}
-	for _, entry := range journalEntries {
-		var appendOK bool
-		replayCount, replayFrontier, appendOK = appendFrontier(replayCount, replayFrontier, admissionLeaf(entry.claim, entry.proof, entry.request))
-		if !appendOK {
-			return nil, nil, false
-		}
-		acceptedClaims[entry.claim] = true
-	}
-	if replayCount != stateCount || len(replayFrontier) != len(stateFrontier) {
-		return nil, nil, false
-	}
-	for i := range replayFrontier {
-		if replayFrontier[i] != stateFrontier[i] {
-			return nil, nil, false
-		}
-	}
-	availableCount, ok := readU32(p, &offset)
-	if !ok || availableCount > 4096 || uint64(availableCount) > uint64(len(p)-offset)/37 {
-		return nil, nil, false
-	}
-	entries := make([]corpusEntry, 0, availableCount)
-	indexes := map[[32]byte]int{}
-	for n := uint32(0); n < availableCount; n++ {
-		declared, ok := readID(p, &offset)
-		if !ok {
-			return nil, nil, false
-		}
-		if _, duplicate := indexes[declared]; duplicate {
-			return nil, nil, false
-		}
-		kind, deps, formula, used, ok := parseContentNode(p[offset:])
-		if !ok {
-			return nil, nil, false
-		}
-		content := append([]byte{}, p[offset:offset+used]...)
-		offset += used
-		domain := "WRELA-CLAIM-ID-V1\x00"
-		if kind == 2 {
-			domain = "WRELA-FORMAL-OBJECT-ID-V1\x00"
-		}
-		h := sha256.Sum256(append([]byte(domain), content...))
-		if h != declared {
-			return nil, nil, false
-		}
-		indexes[declared] = len(entries)
-		entries = append(entries, corpusEntry{declared, kind, content, formula, nil, deps})
-	}
-	accepted := map[[32]byte]bool{}
-	for _, entry := range entries {
-		if acceptedClaims[entry.id] {
-			accepted[entry.id] = true
-		}
-	}
-	for {
-		before := len(accepted)
-		for _, entry := range entries {
-			if !accepted[entry.id] {
-				continue
-			}
-			for _, dependency := range entry.dependencies {
-				at, found := indexes[dependency.id]
-				if !found {
-					continue
-				}
-				if entries[at].kind != dependency.kind {
-					return nil, nil, false
-				}
-				accepted[dependency.id] = true
-			}
-		}
-		if len(accepted) == before {
-			break
-		}
-	}
-	proof := append([]byte{}, p[offset:]...)
-	claim, ok := checkCorpusProof(proof, entries, indexes, accepted)
-	if !ok {
-		return nil, nil, false
-	}
-	return claim, proof, true
-}
-
 type journalEntry struct {
 	claim, proof [32]byte
 	request      []byte
@@ -1651,14 +1539,20 @@ func encodeJournal(entries []journalEntry) ([]byte, bool) {
 		binary.BigEndian.PutUint32(n, uint32(len(e.request)))
 		out = append(out, n...)
 		out = append(out, e.request...)
+		if len(out) > maxJournalBytes {
+			return nil, false
+		}
 	}
 	return out, true
 }
 func parseJournal(data []byte) ([]journalEntry, bool) {
-	if len(data) < 15 || !bytes.Equal(data[:7], []byte{'W', 'R', 'A', 'J', 0, 1, 1}) {
+	if len(data) < 15 || len(data) > maxJournalBytes || !bytes.Equal(data[:7], []byte{'W', 'R', 'A', 'J', 0, 1, 1}) {
 		return nil, false
 	}
 	count := binary.BigEndian.Uint64(data[7:15])
+	if count > uint64((len(data)-15)/68) {
+		return nil, false
+	}
 	at := 15
 	out := []journalEntry{}
 	for n := uint64(0); n < count; n++ {
@@ -1680,6 +1574,89 @@ func parseJournal(data []byte) ([]journalEntry, bool) {
 		out = append(out, e)
 	}
 	return out, at == len(data)
+}
+func readJournalFile(path string) ([]byte, bool) {
+	before, e := os.Lstat(path)
+	if e != nil || !before.Mode().IsRegular() || before.Size() > maxJournalBytes {
+		return nil, false
+	}
+	file, e := os.Open(path)
+	if e != nil {
+		return nil, false
+	}
+	defer file.Close()
+	opened, e := file.Stat()
+	if e != nil || !opened.Mode().IsRegular() || opened.Size() != before.Size() || !os.SameFile(before, opened) {
+		return nil, false
+	}
+	data, e := io.ReadAll(io.LimitReader(file, maxJournalBytes+1))
+	if e != nil || len(data) > maxJournalBytes {
+		return nil, false
+	}
+	after, e := file.Stat()
+	afterPath, pathError := os.Lstat(path)
+	if e != nil || pathError != nil || !after.Mode().IsRegular() || !afterPath.Mode().IsRegular() ||
+		!os.SameFile(before, after) || !os.SameFile(before, afterPath) ||
+		after.Size() != before.Size() || afterPath.Size() != before.Size() ||
+		after.Mode() != before.Mode() || afterPath.Mode() != before.Mode() ||
+		!after.ModTime().Equal(before.ModTime()) || !afterPath.ModTime().Equal(before.ModTime()) {
+		return nil, false
+	}
+	beforeSec, beforeNsec, beforeOK := changeTime(before)
+	afterSec, afterNsec, afterOK := changeTime(after)
+	pathSec, pathNsec, pathOK := changeTime(afterPath)
+	if !beforeOK || !afterOK || !pathOK || beforeSec != afterSec || beforeNsec != afterNsec || beforeSec != pathSec || beforeNsec != pathNsec {
+		return nil, false
+	}
+	return data, true
+}
+
+func changeTime(info os.FileInfo) (int64, int64, bool) {
+	value := reflect.ValueOf(info.Sys())
+	if value.Kind() == reflect.Ptr {
+		value = value.Elem()
+	}
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		field := value.FieldByName(name)
+		if field.IsValid() {
+			sec, nsec := field.FieldByName("Sec"), field.FieldByName("Nsec")
+			if sec.IsValid() && nsec.IsValid() {
+				return sec.Int(), nsec.Int(), true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func parseCanonicalUint64(text string) (uint64, bool) {
+	if text == "" || (text[0] == '0' && len(text) != 1) || (text[0] != '0' && (text[0] < '1' || text[0] > '9')) {
+		return 0, false
+	}
+	for i := 1; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return 0, false
+		}
+	}
+	value, e := strconv.ParseUint(text, 10, 64)
+	return value, e == nil
+}
+
+func isCurrentCheckerView(view, checker string) bool {
+	canonicalView, e := filepath.EvalSymlinks(view)
+	if e != nil || filepath.Base(canonicalView) != checker {
+		return false
+	}
+	generation := filepath.Dir(canonicalView)
+	if !strings.HasPrefix(filepath.Base(generation), "generation-") {
+		return false
+	}
+	current := filepath.Join(filepath.Dir(generation), "current")
+	info, e := os.Lstat(current)
+	if e != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	resolved, e := filepath.EvalSymlinks(current)
+	return e == nil && resolved == generation
 }
 func writeSync(path string, data []byte) bool {
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -1792,8 +1769,8 @@ func readLimited(path string) ([]byte, bool) {
 	return b, e == nil && len(b) <= maxProofBytes
 }
 func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []frontierEntry, string, bool) {
-	journalData, e := os.ReadFile(filepath.Join(view, "journal"))
-	if e != nil {
+	journalData, ok := readJournalFile(filepath.Join(view, "journal"))
+	if !ok {
 		return nil, 0, nil, "", false
 	}
 	entries, ok := parseJournal(journalData)
@@ -2420,8 +2397,8 @@ func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64
 	return fmt.Sprintf("PREPARED claim=%x proof=%x checkpoint=%s frontier=%x\n", claim, proof, nextCP, encodeStoreState(next, newFrontier)), true
 }
 func ordinalFromView(view string) (uint64, bool) {
-	data, e := os.ReadFile(filepath.Join(view, "journal"))
-	if e != nil {
+	data, ok := readJournalFile(filepath.Join(view, "journal"))
+	if !ok {
 		return 0, false
 	}
 	entries, ok := parseJournal(data)
@@ -2436,8 +2413,8 @@ func countIdentities(view string) (int, bool) {
 	return len(nodes) + len(proofs), e == nil
 }
 func reconstructStore(source, dest string, ordinal uint64, replay bool, expectedCheckpoint string) (string, bool) {
-	data, e := os.ReadFile(filepath.Join(source, "journal"))
-	if e != nil {
+	data, ok := readJournalFile(filepath.Join(source, "journal"))
+	if !ok {
 		return "", false
 	}
 	sourceEntries, ok := parseJournal(data)
@@ -2525,7 +2502,11 @@ func storeDispatch(args []string) bool {
 	command, output, ok := args[1], "", false
 	switch command {
 	case "--store-init":
-		if len(args) == 4 && args[3] == "0" {
+		if len(args) == 4 {
+			ordinal, valid := parseCanonicalUint64(args[3])
+			if !valid || ordinal != 0 {
+				break
+			}
 			view := args[2]
 			ok = os.Mkdir(view, 0700) == nil
 			for _, n := range []string{"nodes", "proofs", "records", "requests"} {
@@ -2539,7 +2520,7 @@ func storeDispatch(args []string) bool {
 		}
 	case "--store-validate":
 		if len(args) == 4 {
-			if ordinal, e := strconv.ParseUint(args[3], 10, 64); e == nil {
+			if ordinal, valid := parseCanonicalUint64(args[3]); valid {
 				_, _, _, cp, valid := validateStore(args[2], ordinal)
 				ok = valid
 				output = cp + "\n"
@@ -2564,13 +2545,13 @@ func storeDispatch(args []string) bool {
 		}
 	case "--store-prepare":
 		if len(args) == 8 {
-			if ordinal, e := strconv.ParseUint(args[7], 10, 64); e == nil {
+			if ordinal, valid := parseCanonicalUint64(args[7]); valid {
 				output, ok = prepareStore(args[2], args[3], args[4], args[5], args[6], ordinal)
 			}
 		}
 	case "--store-warm":
 		if len(args) == 6 {
-			if ordinal, e := strconv.ParseUint(args[4], 10, 64); e == nil {
+			if ordinal, valid := parseCanonicalUint64(args[4]); valid && isCurrentCheckerView(args[2], "go") {
 				if request, valid := readLimited(args[3]); valid {
 					claim, proof, reads, valid := validateCandidateWarm(args[2], request, ordinal, args[5])
 					if valid {
@@ -2582,7 +2563,7 @@ func storeDispatch(args []string) bool {
 		}
 	case "--store-rebuild", "--store-replay":
 		if len(args) == 6 {
-			if ordinal, e := strconv.ParseUint(args[4], 10, 64); e == nil {
+			if ordinal, valid := parseCanonicalUint64(args[4]); valid {
 				output, ok = reconstructStore(args[2], args[3], ordinal, command == "--store-replay", args[5])
 			}
 		}
@@ -2649,12 +2630,7 @@ func main() {
 		return
 	}
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'P', 'I'}) {
-		claim, proof, ok := checkPersistedInput(b)
-		if !ok {
-			reject()
-		}
-		fmt.Printf("ACCEPT claim=%s proof=%s\n", identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof))
-		return
+		reject()
 	}
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {
 		claim, proof, ok := checkCorpusInput(b)

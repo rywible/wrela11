@@ -191,6 +191,7 @@ The following inclusive limits are part of version 1:
 | Proof Tape steps | 65,536 |
 | canonical bytes in one judgment prefix | 65,536 |
 | sum of canonical judgment-prefix lengths across a tape | 524,288 |
+| complete durable Acceptance Journal | 16,777,216 bytes |
 
 Zero steps REJECTS. Exceeding any limit REJECTS before allocation based on the
 offending count or length. Each step's judgment prefix is first traversed
@@ -198,6 +199,19 @@ without constructing a formula or context representation; its per-judgment and
 cumulative byte limits are checked before that representation is allocated.
 Input streams are read through a 1,048,577-byte bound, so an unbounded stream
 is not consumed to completion.
+
+Every durable Acceptance Journal path MUST resolve to a regular file and is
+size-checked against 16,777,216 bytes before reading or allocating its content.
+It is then read through a 16,777,217-byte bound. After that bounded read, the
+opened file and path are inspected again. File type, device/inode identity,
+size, mode, modification time, and change time MUST equal the pre-read values;
+any change REJECTS. A stream, device, directory, symbolic link, replacement,
+concurrent rewrite, growth, or larger regular file therefore REJECTS without
+waiting for end-of-stream. Before iterating journal
+entries, `leaf_count` MUST be no greater than
+`floor((journal_bytes - 15) / 68)`, the number of minimum-size entries that can
+remain. Creating an admission that would cross the journal limit REJECTS before
+publication and leaves the prior generation unchanged.
 
 A Checker recognizes no types, typed values, Wrela syntax, Semantic Core
 constructs, target instructions, mechanisms, or domain-specific decision
@@ -556,6 +570,172 @@ Name Bindings are checked only for valid UTF-8 and an available target of the
 declared kind. Their bytes and count are outside every Formal Object, Claim,
 and Proof node, so changing, adding, removing, or reordering them cannot change
 any of those identities.
+
+## Persistent reuse authority boundary
+
+`WRPI` is reserved and is not an accepted version-1 external request marker.
+An ordinary invocation, non-store proposal, or caller-supplied snapshot whose
+first four bytes are `WRPI` MUST REJECT. In particular, self-consistent `WRCS`
+and `WRAJ` bytes do not establish that a retained request checked, that its
+declared identities are correct, or that a Claim became accepted.
+
+Warm persistent reuse occurs only through `--store-warm` over the Required
+Checker's own view inside the currently published local generation. The view
+path MUST resolve to the implementation's `rust` or `go` directory, its parent
+MUST be a `generation-*` directory, and the store's `current` symbolic link
+MUST resolve to that exact parent. The Checker then validates the generation
+ordinal and checkpoint binding, authenticates each referenced journal record
+and canonical node to the current Merkle root, recalculates its content address,
+and checks the candidate Corpus Proof against only those dependencies. It does
+not accept raw state/journal paths or a caller-selected standalone view.
+
+This is an operational local-generation trust boundary, not a signature or a
+portable proof that arbitrary files came from Wrela. The store root, generation
+pointer, and published views must remain under the local store operator's
+filesystem control. A transported, restored, or otherwise untrusted view MUST
+enter through cold replay from the canonical Acceptance Journal and canonical
+nodes into a fresh staged generation. Only successful independent replay by
+both Required Checkers followed by coordinator publication makes that state
+eligible for later warm reuse. Internal materialization may use any private
+representation after these checks; no such representation is a public request
+or an identity preimage.
+
+## Rejection classes
+
+Version 1 has the following exhaustive externally observable rejection classes.
+The Checker response for all of them is the same canonical `REJECT` line so
+diagnostics cannot become authority.
+
+| Class | Includes |
+| --- | --- |
+| invocation | wrong operation, argument count, non-UTF-8 scalar argument, inaccessible path |
+| resource | complete input, formula depth, context, tape, judgment, cumulative judgment, dependency/count, or schema-parameter limit exceeded |
+| canonical | wrong marker/version/tag/length/fixed width/order; truncation; trailing bytes; duplicate representation; malformed UTF-8 Name Binding |
+| scope | invalid de Bruijn index, scope overflow, incorrect lift/substitution, capture, or schema variable-condition failure |
+| derivation | zero/future/missing premise, wrong frame/conclusion/rule arguments, unused/undeclared dependency, or wrong final judgment |
+| foundation | changed axiom, schema, rule inventory, manifest, or attempted additional foundation such as Choice |
+| dependency | missing/wrong-kind/unproved/cyclic/noncanonical dependency, invalid establishing evidence, or uncertified Derived Object |
+| prior-state | malformed or stale checkpoint/state/journal, request mutation, identity mismatch, replay mismatch, or unauthenticated stored content |
+
+A Checker rejection exits nonzero and writes exactly `52 45 4a 45 43 54 0a`
+(`REJECT` plus LF) to standard output. It MAY write non-authoritative diagnostic
+bytes to standard error. The coordinator separately classifies transport or
+implementation outcomes as `rejection`, `process failure` (launch failure,
+signal/crash, or timeout), or `protocol failure` (noncanonical response). Equal
+rejections from both Required Checkers are a controlled failure. Any difference
+in exit status or complete standard-output bytes is `Checker Divergence`. No
+failure class changes live Certified Corpus State.
+
+## Protocol byte grammar
+
+The Required Checker process protocol is version 1 because every canonical
+request begins with its four-byte marker followed by `version:u16 = 00 01` and
+`node_tag:u8 = 01`; no unversioned request bytes exist and reserved `WRPI`
+bytes always reject. A path argument is only
+a local transport locator for a coordinator-owned read-only snapshot. The
+canonical request is the exact bounded byte string read from that snapshot,
+not the path spelling, file metadata, command line, environment, or diagnostic
+stream.
+
+All successful standard-output responses are ASCII, contain fields in the
+listed order with one U+0020 between tokens, end in exactly one LF byte, and
+contain no other bytes. Hex is lowercase and exactly 64 digits. An unsigned
+decimal is `0` or a digit `1` through `9` followed by zero or more digits; leading
+zeroes are forbidden. A checkpoint is
+`sha256:<canonical-u64-decimal>:<lowercase-64-hex>`.
+
+```text
+ACCEPT claim=<hex64> proof=<hex64>\n
+FOUNDATION root=<hex64>\n
+PROPOSE claim=<hex64> proof=<hex64> checkpoint=<checkpoint>\n
+PROPOSE claim=<hex64> proof=<hex64> checkpoint=<checkpoint> frontier=<lowercase-even-hex>\n
+PREPARED claim=<hex64> proof=<hex64> checkpoint=<checkpoint> frontier=<lowercase-even-hex>\n
+ACCEPT claim=<hex64> proof=<hex64> mode=warm dependency_reads=<decimal>
+  proof_replays=0 corpus_nodes_loaded=<decimal>\n
+REPLAYED admissions=<decimal> identities=<decimal> checkpoint=<checkpoint>
+  mode=cold proof_replays=<decimal> corpus_nodes_loaded=<decimal>\n
+REBUILT checkpoint=<checkpoint> caches=discarded\n
+REJECT\n
+<checkpoint>\n
+```
+
+The line wrapping above is typographic: each response is one line. The final
+`<checkpoint>` form is the complete success response for both `--store-init`
+and `--store-validate`; it contains no field name or additional token. Every
+listed success response exits zero. `REJECT` exits nonzero. The
+non-store proposal form consumes `--propose CANDIDATE STATE PRIOR`, where the
+three authoritative byte inputs are the exact candidate bytes, exact canonical
+`WRCS` bytes, and exact ASCII checkpoint bytes. The state count/root MUST equal
+`PRIOR`. The store proposal consumes an exact candidate, a validated prior
+view, and the same exact prior checkpoint. A successful proposal appends in
+memory the leaf defined in **Certified Corpus State and unanimous admission**;
+it returns count `prior_count + 1`, the independently calculated root, and, for
+the store form, the complete proposed `WRCS` bytes as `frontier` hex. Proposal
+never writes the prior state or view. Preparation MUST reproduce those exact
+bytes before it may stage a new view.
+
+The success form is selected only by operation as follows:
+
+| Operation | Exact success form above |
+| --- | --- |
+| ordinary `WRPF` or `WRCI` request | `ACCEPT claim=... proof=...` |
+| canonical `WRFM` request | `FOUNDATION root=...` |
+| `--propose` | `PROPOSE` without `frontier` |
+| `--store-init` | bare `<checkpoint>` |
+| `--store-validate` | bare `<checkpoint>` |
+| `--store-propose` | `PROPOSE` with `frontier` |
+| `--store-prepare` | `PREPARED` with `frontier` |
+| `--store-warm` | `ACCEPT` with all warm counters |
+| `--store-replay` | `REPLAYED` with all cold counters |
+| `--store-rebuild` | `REBUILT` |
+
+No operation may emit another operation's success form. Required Checkers and
+the coordinator compare the complete bytes including LF and exit status.
+
+The private operation argument counts and order are fixed as follows; any
+other shape is an `invocation` rejection:
+
+```text
+CHECKER REQUEST_PATH
+CHECKER --propose CANDIDATE_PATH STATE_PATH PRIOR_CHECKPOINT
+CHECKER --store-init DESTINATION_VIEW 0
+CHECKER --store-validate VIEW ORDINAL
+CHECKER --store-propose VIEW CANDIDATE_PATH PRIOR_CHECKPOINT
+CHECKER --store-prepare PRIOR_VIEW CANDIDATE_PATH PRIOR_CHECKPOINT NEXT_CHECKPOINT DESTINATION_VIEW NEXT_ORDINAL
+CHECKER --store-warm VIEW CANDIDATE_PATH ORDINAL EXPECTED_CHECKPOINT
+CHECKER --store-replay SOURCE_VIEW DESTINATION_VIEW ORDINAL EXPECTED_CHECKPOINT
+CHECKER --store-rebuild SOURCE_VIEW DESTINATION_VIEW ORDINAL EXPECTED_CHECKPOINT
+```
+
+Every scalar argument is canonical ASCII. A single central parser is used for
+all `ORDINAL` and `NEXT_ORDINAL` arguments in `--store-init`,
+`--store-validate`, `--store-prepare`, `--store-warm`, `--store-replay`, and
+`--store-rebuild`. It accepts only `0` or `[1-9][0-9]*` fitting `u64`; a plus or
+minus sign, leading zero, whitespace, empty string, non-ASCII byte, or overflow
+REJECTS before the operation reads, creates, or mutates a view. Snapshot
+creation, timeout, locking,
+fsync, and publication are coordinator responsibilities and are not Checker
+request bytes.
+
+## Contract identity and pre-release replay
+
+The candidate record `docs/checker-contract-v1-candidate.txt` contains the
+SHA-256 digest of this exact normative UTF-8 file, the Foundation Root, the
+shared conformance-corpus version, and the candidate Checker Contract identity.
+The identity preimage is
+`ASCII("WRELA-CHECKER-CONTRACT-ID-V1") || 00 || candidate_record_without_the_checker-contract-identity_line`.
+Thus changing any normative contract byte requires updating the recorded spec
+digest and necessarily produces a new Checker Contract identity.
+
+`./check` validates that binding and then performs the complete shared
+pre-release replay through both Required Checker processes: every primitive
+rule, every ZF leaf and schema path, canonical encodings and identity fixtures,
+dependencies and Derived Objects, process/coordinator failures, journal and
+Merkle transitions, persistence replay/rebuild, all deterministic resource
+boundaries, and the fixed-seed adversarial corpus. A contract change cannot pass
+the sole release command with the old identity or without that full replay.
+Before publication all candidate state is disposable. After publication an
+identity is immutable and never reinterpreted.
 
 The worked vectors use the empty-set characterization. Their independently
 fixed identities are:

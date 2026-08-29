@@ -5,6 +5,8 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$1
 rust_checker=$2
 go_checker=$3
+coverage_log="$build_dir/admission-executed-ids.txt"
+: >"$coverage_log"
 state="$build_dir/corpus.state"
 candidate="$build_dir/admission-golden.proof"
 xxd -r -p "$repo/testdata/golden.hex" >"$candidate"
@@ -83,6 +85,12 @@ saved_candidate=$candidate
 candidate=$invalid_candidate
 assert_preserved actual-checker-rejection "$rust_checker" "$go_checker" FAILURE
 candidate=$saved_candidate
+printf '%s\n' \
+  admission.both-reject \
+  admission.process-crash \
+  admission.process-timeout \
+  admission.malformed-response \
+  admission.checker-divergence >>"$coverage_log"
 printf '%s\n' 'conformance: rejection, crash, timeout, malformed output, and disagreement preserve prior state byte-for-byte'
 printf '%s\n' 'conformance: controlled divergence never selects either Required Checker as authoritative'
 printf '%s\n' 'conformance: each Checker uses a cleaned unpredictable snapshot location with controlled tamper failure'

@@ -1,0 +1,12 @@
+checker-contract-record-version: 1
+contract-version: 1
+normative-spec-sha256: e7a0d0fdae66f4424311e624064952c5ad6f8c46fe429234e28616e3c6e920ea
+foundation-root: 522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e
+conformance-corpus-version: 1
+adversarial-seed: f007c0de
+adversarial-cases: 160
+adversarial-corpus-sha256: 94a78d7ceb5fbf3d3de7d4cc1f46b1ecce22521342dae030f596cf0f17f6a3e4
+required-checkers: rustc-llvm,pure-go-cgo-disabled
+complete-replay-command: ./check
+change-policy: any normative change requires a new identity and complete pre-release replay
+checker-contract-identity: 0ee5c5ad695c92e0e402295e9bce0c9e85edce94cbd79ea75a4dc5ae84af95d9

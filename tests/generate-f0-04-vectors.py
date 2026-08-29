@@ -326,6 +326,7 @@ for name, data in positive.items():
     for _ in range(names):
         n = int.from_bytes(data[off:off+4], "big"); off += 4 + n + 33
     candidate = data[off:]
+    (out / ("accept-" + name + ".candidate")).write_bytes(candidate)
     claim_len = 5 + int.from_bytes(candidate[6:10], "big")
     calculated = "ACCEPT claim={} proof={}".format(
         claim_id(candidate[5:5+claim_len]).hex(), proof_id(candidate).hex())

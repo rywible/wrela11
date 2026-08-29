@@ -1424,6 +1424,13 @@ fn decode_hex_id(value: &str) -> Option<[u8; 32]> {
 }
 
 fn candidate_ids(bytes: &[u8]) -> Option<(String, String)> {
+    if bytes.starts_with(b"WRPI") {
+        let (claim, proof) = check_persisted_input(bytes)?;
+        return Some((
+            identity(b"WRELA-CLAIM-ID-V1", &claim),
+            identity(b"WRELA-PROOF-ID-V1", &proof),
+        ));
+    }
     if bytes.starts_with(b"WRCI") {
         let (claim, proof) = check_corpus_input(bytes)?;
         return Some((
@@ -1436,6 +1443,141 @@ fn candidate_ids(bytes: &[u8]) -> Option<(String, String)> {
         identity(b"WRELA-CLAIM-ID-V1", claim),
         identity(b"WRELA-PROOF-ID-V1", bytes),
     ))
+}
+
+fn decode_corpus_state_bytes(bytes: &[u8]) -> Option<(u64, Vec<(u8, [u8; 32])>)> {
+    if bytes.len() < 53 || bytes.len() > 2165 || &bytes[..7] != b"WRCS\0\x01\x01" {
+        return None;
+    }
+    if u32::from_be_bytes(bytes[7..11].try_into().ok()?) as usize != bytes.len() - 11
+        || bytes[11] != 1
+    {
+        return None;
+    }
+    let count = u64::from_be_bytes(bytes[12..20].try_into().ok()?);
+    let n = bytes[52] as usize;
+    if n != count.count_ones() as usize || bytes.len() != 53 + n * 33 {
+        return None;
+    }
+    let mut frontier = Vec::with_capacity(n);
+    let mut offset = 53;
+    for _ in 0..n {
+        let level = bytes[offset];
+        let digest = bytes[offset + 1..offset + 33].try_into().ok()?;
+        if level >= 64
+            || count & (1u64 << level) == 0
+            || frontier.last().is_some_and(|(prior, _)| *prior >= level)
+        {
+            return None;
+        }
+        frontier.push((level, digest));
+        offset += 33;
+    }
+    if bytes[20..52] != frontier_root(&frontier) {
+        return None;
+    }
+    Some((count, frontier))
+}
+
+fn check_persisted_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if data.len() > MAX_PROOF_BYTES as usize
+        || data.len() < 19
+        || &data[..7] != b"WRPI\0\x01\x01"
+        || u32::from_be_bytes(data[7..11].try_into().ok()?) as usize != data.len() - 11
+    {
+        return None;
+    }
+    let payload = &data[11..];
+    let mut offset = 0usize;
+    let state_len = take_u32(payload, &mut offset)? as usize;
+    let state_end = offset.checked_add(state_len)?;
+    let (state_count, state_frontier) = decode_corpus_state_bytes(payload.get(offset..state_end)?)?;
+    offset = state_end;
+    let journal_len = take_u32(payload, &mut offset)? as usize;
+    let journal_end = offset.checked_add(journal_len)?;
+    let journal = payload.get(offset..journal_end)?;
+    offset = journal_end;
+    if journal.len() < 15 || &journal[..7] != b"WRAJ\0\x01\x01" {
+        return None;
+    }
+    let journal_count = u64::from_be_bytes(journal[7..15].try_into().ok()?);
+    if journal_count != state_count || journal.len() as u128 != 15u128 + journal_count as u128 * 64
+    {
+        return None;
+    }
+    let mut accepted_claims = HashSet::new();
+    let mut replay_count = 0u64;
+    let mut replay_frontier = Vec::new();
+    let mut at = 15usize;
+    while at < journal.len() {
+        let claim: [u8; 32] = journal[at..at + 32].try_into().ok()?;
+        let proof: [u8; 32] = journal[at + 32..at + 64].try_into().ok()?;
+        let leaf = admission_leaf(&claim, &proof);
+        replay_count = append_frontier(replay_count, &mut replay_frontier, leaf)?;
+        accepted_claims.insert(claim);
+        at += 64;
+    }
+    if replay_count != state_count || replay_frontier != state_frontier {
+        return None;
+    }
+    let available_count = take_u32(payload, &mut offset)? as usize;
+    if available_count > 4096 || available_count > payload.len().saturating_sub(offset) / 37 {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(available_count);
+    let mut indexes = HashMap::new();
+    for _ in 0..available_count {
+        let declared = take_id(payload, &mut offset)?;
+        if indexes.contains_key(&declared) {
+            return None;
+        }
+        let (kind, dependencies, formula, used) = parse_content_node(payload.get(offset..)?)?;
+        let content = payload[offset..offset + used].to_vec();
+        offset += used;
+        let domain = if kind == 1 {
+            b"WRELA-CLAIM-ID-V1\0".as_slice()
+        } else {
+            b"WRELA-FORMAL-OBJECT-ID-V1\0".as_slice()
+        };
+        if sha256(&[domain, content.as_slice()].concat()) != declared {
+            return None;
+        }
+        indexes.insert(declared, entries.len());
+        entries.push(CorpusEntry {
+            id: declared,
+            kind,
+            content,
+            dependencies,
+            formula,
+            evidence: None,
+        });
+    }
+    let mut accepted: HashSet<[u8; 32]> = entries
+        .iter()
+        .filter_map(|entry| accepted_claims.contains(&entry.id).then_some(entry.id))
+        .collect();
+    loop {
+        let before = accepted.len();
+        for entry in &entries {
+            if accepted.contains(&entry.id) {
+                for (kind, dependency) in &entry.dependencies {
+                    if let Some(at) = indexes.get(dependency) {
+                        let dependency_entry = entries.get(*at)?;
+                        if dependency_entry.kind != *kind {
+                            return None;
+                        }
+                        accepted.insert(*dependency);
+                    }
+                }
+            }
+        }
+        if accepted.len() == before {
+            break;
+        }
+    }
+    let proof = payload.get(offset..)?.to_vec();
+    let claim = check_corpus_proof(&proof, &entries, &indexes, &accepted)?;
+    Some((claim, proof))
 }
 
 fn main() {
@@ -1505,6 +1647,15 @@ fn main() {
         println!(
             "FOUNDATION root={}",
             identity(b"WRELA-FOUNDATION-ROOT-V1", &bytes)
+        );
+        return;
+    }
+    if bytes.starts_with(b"WRPI") {
+        let (claim, proof) = check_persisted_input(&bytes).unwrap_or_else(|| reject());
+        println!(
+            "ACCEPT claim={} proof={}",
+            identity(b"WRELA-CLAIM-ID-V1", &claim),
+            identity(b"WRELA-PROOF-ID-V1", &proof)
         );
         return;
     }

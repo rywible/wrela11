@@ -1457,6 +1457,13 @@ func appendFrontier(count uint64, frontier []frontierEntry, carry [32]byte) (uin
 }
 
 func candidateIDs(b []byte) (string, string, bool) {
+	if bytes.HasPrefix(b, []byte{'W', 'R', 'P', 'I'}) {
+		claim, proof, ok := checkPersistedInput(b)
+		if !ok {
+			return "", "", false
+		}
+		return identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof), true
+	}
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {
 		claim, proof, ok := checkCorpusInput(b)
 		if !ok {
@@ -1469,6 +1476,145 @@ func candidateIDs(b []byte) (string, string, bool) {
 		return "", "", false
 	}
 	return identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", b), true
+}
+
+func decodeCorpusStateBytes(b []byte) (uint64, []frontierEntry, bool) {
+	if len(b) < 53 || len(b) > 2165 || !bytes.Equal(b[:7], []byte{'W', 'R', 'C', 'S', 0, 1, 1}) || int(binary.BigEndian.Uint32(b[7:11])) != len(b)-11 || b[11] != 1 {
+		return 0, nil, false
+	}
+	count := binary.BigEndian.Uint64(b[12:20])
+	n := int(b[52])
+	if n != bits.OnesCount64(count) || len(b) != 53+n*33 {
+		return 0, nil, false
+	}
+	frontier := make([]frontierEntry, n)
+	offset := 53
+	for i := range frontier {
+		frontier[i].level = b[offset]
+		copy(frontier[i].hash[:], b[offset+1:offset+33])
+		offset += 33
+		if frontier[i].level >= 64 || count&(uint64(1)<<frontier[i].level) == 0 || (i > 0 && frontier[i-1].level >= frontier[i].level) {
+			return 0, nil, false
+		}
+	}
+	root := frontierRoot(frontier)
+	return count, frontier, bytes.Equal(root[:], b[20:52])
+}
+
+func checkPersistedInput(data []byte) ([]byte, []byte, bool) {
+	if len(data) > maxProofBytes || len(data) < 19 || !bytes.Equal(data[:7], []byte{'W', 'R', 'P', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
+		return nil, nil, false
+	}
+	p := data[11:]
+	offset := 0
+	stateLen, ok := readU32(p, &offset)
+	if !ok || uint64(offset)+uint64(stateLen) > uint64(len(p)) {
+		return nil, nil, false
+	}
+	stateCount, stateFrontier, ok := decodeCorpusStateBytes(p[offset : offset+int(stateLen)])
+	if !ok {
+		return nil, nil, false
+	}
+	offset += int(stateLen)
+	journalLen, ok := readU32(p, &offset)
+	if !ok || uint64(offset)+uint64(journalLen) > uint64(len(p)) {
+		return nil, nil, false
+	}
+	journal := p[offset : offset+int(journalLen)]
+	offset += int(journalLen)
+	if len(journal) < 15 || !bytes.Equal(journal[:7], []byte{'W', 'R', 'A', 'J', 0, 1, 1}) {
+		return nil, nil, false
+	}
+	journalCount := binary.BigEndian.Uint64(journal[7:15])
+	if journalCount != stateCount || uint64(len(journal)) != 15+journalCount*64 {
+		return nil, nil, false
+	}
+	acceptedClaims := map[[32]byte]bool{}
+	replayCount := uint64(0)
+	replayFrontier := []frontierEntry{}
+	for at := 15; at < len(journal); at += 64 {
+		var claim, proof [32]byte
+		copy(claim[:], journal[at:at+32])
+		copy(proof[:], journal[at+32:at+64])
+		var appendOK bool
+		replayCount, replayFrontier, appendOK = appendFrontier(replayCount, replayFrontier, admissionLeaf(claim, proof))
+		if !appendOK {
+			return nil, nil, false
+		}
+		acceptedClaims[claim] = true
+	}
+	if replayCount != stateCount || len(replayFrontier) != len(stateFrontier) {
+		return nil, nil, false
+	}
+	for i := range replayFrontier {
+		if replayFrontier[i] != stateFrontier[i] {
+			return nil, nil, false
+		}
+	}
+	availableCount, ok := readU32(p, &offset)
+	if !ok || availableCount > 4096 || uint64(availableCount) > uint64(len(p)-offset)/37 {
+		return nil, nil, false
+	}
+	entries := make([]corpusEntry, 0, availableCount)
+	indexes := map[[32]byte]int{}
+	for n := uint32(0); n < availableCount; n++ {
+		declared, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		if _, duplicate := indexes[declared]; duplicate {
+			return nil, nil, false
+		}
+		kind, deps, formula, used, ok := parseContentNode(p[offset:])
+		if !ok {
+			return nil, nil, false
+		}
+		content := append([]byte{}, p[offset:offset+used]...)
+		offset += used
+		domain := "WRELA-CLAIM-ID-V1\x00"
+		if kind == 2 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1\x00"
+		}
+		h := sha256.Sum256(append([]byte(domain), content...))
+		if h != declared {
+			return nil, nil, false
+		}
+		indexes[declared] = len(entries)
+		entries = append(entries, corpusEntry{declared, kind, content, formula, nil, deps})
+	}
+	accepted := map[[32]byte]bool{}
+	for _, entry := range entries {
+		if acceptedClaims[entry.id] {
+			accepted[entry.id] = true
+		}
+	}
+	for {
+		before := len(accepted)
+		for _, entry := range entries {
+			if !accepted[entry.id] {
+				continue
+			}
+			for _, dependency := range entry.dependencies {
+				at, found := indexes[dependency.id]
+				if !found {
+					continue
+				}
+				if entries[at].kind != dependency.kind {
+					return nil, nil, false
+				}
+				accepted[dependency.id] = true
+			}
+		}
+		if len(accepted) == before {
+			break
+		}
+	}
+	proof := append([]byte{}, p[offset:]...)
+	claim, ok := checkCorpusProof(proof, entries, indexes, accepted)
+	if !ok {
+		return nil, nil, false
+	}
+	return claim, proof, true
 }
 
 func main() {
@@ -1520,6 +1666,14 @@ func main() {
 			reject()
 		}
 		fmt.Printf("FOUNDATION root=%s\n", identity("WRELA-FOUNDATION-ROOT-V1", b))
+		return
+	}
+	if bytes.HasPrefix(b, []byte{'W', 'R', 'P', 'I'}) {
+		claim, proof, ok := checkPersistedInput(b)
+		if !ok {
+			reject()
+		}
+		fmt.Printf("ACCEPT claim=%s proof=%s\n", identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof))
 		return
 	}
 	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {

@@ -296,19 +296,17 @@ Corpus Root checkpoint renders as
 `sha256:<leaf-count-in-canonical-decimal>:<lowercase-root-hex>`. The algorithm
 tag, leaf count, and root are all mandatory; none may be inferred or omitted.
 
-The `WRCS` frontier is compact Corpus Admission proposal state, not the durable
-Acceptance Journal or persistent Certified Corpus State. Issue #7 adds journal
-entry persistence and replay; this contract slice retains only what independent
-Checkers need to propose the next checkpoint.
+The `WRCS` frontier is the compact derived checkpoint used for Corpus Admission
+proposals and warm updates; it is paired with, but is not a substitute for, the
+durable Acceptance Journal specified below.
 It contains one perfect-subtree root for each set bit in `leaf_count`, ordered
 by strictly increasing bit position; `frontier_count` MUST equal the population
 count of `leaf_count`. Folding from low to high combines each older, larger
 subtree on the left of the accumulated newer suffix. Appending a leaf carries
 through consecutive occupied low levels using the interior-node hash and stores
-the result at the first unoccupied level. Thus canonical state is at most 2,165
-bytes and admission work and state input are O(log `leaf_count`), never
-proportional to prior admissions. Journal-entry persistence and replay are a
-separate contract milestone.
+the result at the first unoccupied level. Thus compact state is at most 2,165
+bytes and frontier update work and state input are O(log `leaf_count`), never
+proportional to prior admissions.
 
 The stored root MUST recompute exactly from the frontier. Any truncation,
 trailing bytes, unknown hash algorithm, count/frontier inconsistency, duplicate
@@ -374,6 +372,81 @@ The fixed worked checkpoints are:
 | canonical golden Proof | `sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07` |
 | golden, alternate | `sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87` |
 | alternate, golden | `sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6` |
+
+### Durable Acceptance Journal and Checker stores
+
+The durable Acceptance Journal has marker `WRAJ`, version `00 01`, node tag
+`01`, followed by `leaf_count:u64` and exactly `leaf_count` fixed-width entries.
+Each entry is `claim_identity:32 || proof_identity:32`. There are no offsets,
+names, timestamps, checksums with a second algorithm, or optional fields. The
+entry at position `i` is the admission record at Merkle leaf `i`; replaying
+these identity pairs through the compact-frontier algorithm above MUST produce
+the exact stored `WRCS` count, frontier, and root. A count mismatch, truncated
+entry, extra byte, changed identity, reordered entry, or replay/root mismatch
+is corrupt or stale state and MUST NOT authorize dependency reuse.
+
+Each Required Checker has a separate durable view containing:
+
+- the canonical Acceptance Journal and its derived compact `WRCS` frontier;
+- exact canonical Claim and Derived Object nodes addressed by their calculated
+  identities; and
+- exact canonical Proof nodes addressed by their calculated identities.
+
+The Rust and Go views share no mutable journal, node file, Proof file, lookup
+index, offset table, Merkle tile, or cache. Before publication, their complete
+canonical views MUST agree. A missing node, an address/content hash mismatch,
+an identity absent from the ordered journal's accepted closure, or disagreement
+between the views REJECTS before a stored dependency is used.
+
+The coordinator publishes the pair of complete Checker views through one
+atomic generation pointer. Before that pointer replacement, readers see only
+the prior complete generation; after it, readers see the complete new
+generation. Canonical nodes, both journal copies, and both compact frontiers
+are fsynced before publication. A prepared but unpublished generation grants no
+authority. Failure after publication does not roll back or conceal the complete
+new generation. This generation pointer is the Corpus Admission commit boundary.
+
+On a warm restart, the durable store validates its journal/checkpoint and then
+reads only the canonical nodes named by the new candidate's dependency closure.
+Previously accepted Proof Tapes are not replayed and unrelated corpus nodes are
+not loaded. A clean cold replay instead begins at genesis, checks each ordered
+Proof with each Required Checker, recalculates every content identity, and
+reconstructs every checkpoint. The two modes MUST converge on identical
+canonical identities and the exact same final Corpus Root.
+
+Indexes, journal offsets, Merkle tiles, compact frontiers, and other caches are
+derived acceleration data. They may be deleted and rebuilt from canonical
+nodes plus the Acceptance Journal. Rebuild MUST recalculate and compare all
+addresses and MUST NOT change a Formal Object, Claim, Proof, journal entry, or
+Corpus Root. The `corpus-store` black-box interface exposes `init`, `admit`,
+`checkpoint`, `validate`, `replay`, and `rebuild`; its results distinguish
+`mode=cold` from `mode=warm` and report dependency reads, loaded corpus nodes,
+and prior Proof replays. These counters are observable operational evidence,
+not formal authority.
+
+The persisted-state checking input used at that process boundary has marker
+`WRPI`, version `00 01`, node tag `01`, and the ordinary exact remaining-byte
+length. It is a checking request, never a Formal Corpus node. Its payload is:
+
+```text
+state_length:u32 || exact_WRCS_state
+journal_length:u32 || exact_WRAJ_journal
+available_count:u32 || (content_identity:32 || canonical_claim_or_object_node)*
+candidate_corpus_proof_node
+```
+
+Each Required Checker independently replays the identity pairs in the supplied
+journal through the compact-frontier operation and requires exact equality with
+the supplied `WRCS`. Every available identity MUST match the kind-specific hash
+of its supplied canonical node and MUST be unique. Available journaled Claims
+are roots of the accepted closure; their exact declared dependencies in the
+request become accepted recursively. No other node becomes accepted. The
+candidate is then checked against that closure. There
+is deliberately no establishing-evidence field in `WRPI`: the journal records
+their earlier unanimous acceptance, and replaying their old Proof Tapes would
+defeat warm reuse. A forged, missing, corrupt, truncated, reordered, or stale
+journal/state pair REJECTS. `WRPI` retains the 4,096 available-node and
+complete-input limits of `WRCI`.
 
 ## Reusable corpus content
 

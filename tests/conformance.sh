@@ -215,3 +215,4 @@ if [ "${WRELA_SKIP_DIVERGENCE_REGRESSION:-0}" -ne 1 ]; then
 fi
 
 "$repo/tests/admission.sh" "$build_dir" "$rust_checker" "$go_checker"
+"$repo/tests/persistence.sh" "$build_dir" "$rust_checker" "$go_checker"

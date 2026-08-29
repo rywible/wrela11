@@ -549,16 +549,44 @@ validated in the same request.
 No label, similar characterization, existence-only Claim, or unavailable
 Claim certifies an object.
 
+Corpus Proof steps with rule tags `01` through `14` have exactly the canonical
+arguments and validity conditions in **Primitive rules**, interpreted over the
+extended terms and formulas of this section. Structural equality remains exact
+canonical structure: a tag-`07` term equals only the same 32-byte Derived Object
+identity. Lifting and capture-avoiding substitution traverse extended formulas
+exactly as specified above, with one additional term case: a tag-`07` Derived
+Object reference is unchanged by both operations. Universal introduction still
+lifts every formula in the ordered context; universal elimination may substitute
+either a scoped bound-variable term or a certified tag-`07` term; and equality
+substitution applies the same capture-avoiding operation to an extended template.
+No corpus-aware rule performs unfolding, conversion, proof search, or a
+domain-specific decision procedure.
+
+All premise indices remain strictly earlier than the current step. Frames,
+ordered contexts, insertion positions, adjacent contraction/exchange positions,
+declared conclusions, intermediate judgments, and the final judgment retain the
+exact rules above. Rules `15` through `23` are not Corpus Proof rules: foundation
+leaves and schemas enter reusable corpus content only through validated
+establishing evidence, never by being relabeled inside a Corpus Proof.
+
 Corpus Proof rule tag `24` is accepted only at depth zero with an empty
 context. Its sole argument is a 32-byte Claim identity, and it concludes
 exactly that available Claim's formula. The reference MUST be declared as a
 Claim dependency of the candidate Claim. Every declared Claim dependency MUST
 be used by a tag-24 step; undeclared dependency assumptions and unused
-declarations REJECT. In this first conservative-extension slice, corpus-aware
-tapes admit tag `01` (assumption), tag `11` (equality reflexivity, including
-certified Derived Object terms), and tag `24`; all other tags REJECT in `WRCI`.
-Tag `01` retains the ordinary exact context rule. Bare `WRPF` tapes retain the
-complete foundation rule inventory above.
+declarations REJECT. Bare `WRPF` tapes retain the complete foundation rule
+inventory above.
+
+Before a Corpus Proof rule is accepted, every tag-`07` reference in its declared
+judgment (all premises already retained, every context formula, and the
+conclusion) and every rule argument that contains a formula or term (the tag-`02`
+inserted formula, tag-`10` substitution term, and tag-`14` template) MUST resolve
+to an available certified Derived Object and MUST be among the candidate Claim's
+declared object dependencies. The object dependency set of the candidate Claim
+is still exactly the set appearing in its closed formula; an auxiliary premise
+or argument cannot smuggle in another object. Missing, unavailable, wrong-kind,
+or undeclared references REJECT. Claim dependencies remain governed solely by
+tag `24`; primitive logical inference cannot silently consume an accepted Claim.
 
 Every Corpus Proof step uses the same 65,536-byte per-judgment-prefix and
 524,288-byte cumulative judgment-prefix limits as a bare Proof. Each prefix is
@@ -745,6 +773,7 @@ fixed identities are:
 | Reused base Claim | `fed40025d74a3174b4d1a13a70c7a75b6f67e75264e24e441c8c855a3eff31e1` |
 | Empty-set exact existence-and-uniqueness Claim | `100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f` |
 | Empty-set Derived Object | `6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032` |
+| Non-reflexive Derived Object theorem `(E = E) -> (E = E)` | `df469946f2633781ea02dedd7d57b57f348c41e4fec0449766cb5f91440c2785` |
 
 ## Canonical golden Proof
 

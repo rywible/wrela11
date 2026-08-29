@@ -104,13 +104,25 @@ printf '%s\n' 'conformance: nested schema binders reject naive capture'
 printf '%s\n' 'conformance: structurally valid axiom-set manifest changes reject'
 
 count_guard_cases=0
+corpus_rule_controls=0
+corpus_rule_mutants=0
+corpus_reuse_controls=0
+corpus_reuse_mutants=0
 while IFS="	" read -r disposition label vector expected; do
   case "$disposition" in
-    accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
+    accept)
+      assert_acceptance_agreement "$vector" "$expected" "$label"
+      case "$label" in corpus-rule-??) corpus_rule_controls=$((corpus_rule_controls + 1)) ;; esac
+      case "$label" in corpus-rule-24-reuse-control) corpus_reuse_controls=$((corpus_reuse_controls + 1)) ;; esac
+      ;;
     reject)
       assert_rejects "$rust_checker" "$vector" "$label"
       assert_rejects "$go_checker" "$vector" "$label"
       case "$label" in count-guard-*) count_guard_cases=$((count_guard_cases + 1)) ;; esac
+      case "$label" in
+        corpus-rule-24-mutation) corpus_reuse_mutants=$((corpus_reuse_mutants + 1)) ;;
+        corpus-rule-??-mutation) corpus_rule_mutants=$((corpus_rule_mutants + 1)) ;;
+      esac
       ;;
     *) printf 'unknown reuse vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
   esac
@@ -120,6 +132,16 @@ if [ "$count_guard_cases" -ne 6 ]; then
   printf 'expected six corpus count-guard regressions, found %s\n' "$count_guard_cases" >&2
   exit 1
 fi
+if [ "$corpus_rule_controls" -ne 14 ] || [ "$corpus_rule_mutants" -ne 14 ]; then
+  printf 'expected 14 corpus rule controls and mutants, found controls=%s mutants=%s\n' \
+    "$corpus_rule_controls" "$corpus_rule_mutants" >&2
+  exit 1
+fi
+if [ "$corpus_reuse_controls" -ne 1 ] || [ "$corpus_reuse_mutants" -ne 1 ]; then
+  printf 'expected one tag-24 reuse control and mutant, found controls=%s mutants=%s\n' \
+    "$corpus_reuse_controls" "$corpus_reuse_mutants" >&2
+  exit 1
+fi
 
 printf '%s\n' 'conformance: accepted Claims are reusable by canonical dependency identity'
 printf '%s\n' 'conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim'
@@ -127,6 +149,8 @@ printf '%s\n' 'conformance: raw Claims and unproved uniqueness Claims cannot ent
 printf '%s\n' 'conformance: dependency cycles, kinds, availability, and declarations reject'
 printf '%s\n' 'conformance: corpus dependency counts and judgment budgets reject before allocation'
 printf '%s\n' 'conformance: names do not affect Formal Object, Claim, or Proof identity'
+printf '%s\n' 'conformance: every corpus-aware rule 01-14 and 24 accepts with a mutation-sensitive rejection pair'
+printf '%s\n' 'conformance: corpus rule premises, inserted formulas, terms, and templates cannot smuggle object dependencies'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

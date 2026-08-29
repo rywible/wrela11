@@ -915,6 +915,99 @@ struct ExtendedJudgment {
     conclusion: Vec<u8>,
 }
 
+fn extended_term_parts(data: &[u8]) -> Option<(u8, &[u8], usize)> {
+    let (tag, payload, used) = node(data)?;
+    match tag {
+        1 if payload.len() == 4 => Some((tag, payload, used)),
+        7 if payload.len() == 32 => Some((tag, payload, used)),
+        _ => None,
+    }
+}
+
+fn lift_extended_term(data: &[u8], amount: u32, cutoff: u32) -> Option<Vec<u8>> {
+    let (tag, payload, used) = extended_term_parts(data)?;
+    if used != data.len() { return None; }
+    if tag == 7 { return Some(data.to_vec()); }
+    let index = u32::from_be_bytes(payload.try_into().ok()?);
+    encode_node(1, &if index < cutoff { index } else { index.checked_add(amount)? }.to_be_bytes())
+}
+
+fn lift_extended_formula(data: &[u8], amount: u32, cutoff: u32) -> Option<Vec<u8>> {
+    let (tag, payload, used) = node(data)?;
+    if used != data.len() { return None; }
+    match tag {
+        2 | 3 => {
+            let a_len = node(payload)?.2;
+            let a = lift_extended_term(&payload[..a_len], amount, cutoff)?;
+            let b = lift_extended_term(&payload[a_len..], amount, cutoff)?;
+            let mut p = a; p.extend(b); encode_node(tag, &p)
+        }
+        4 if payload.is_empty() => encode_node(4, &[]),
+        5 => {
+            let a_len = node(payload)?.2;
+            let a = lift_extended_formula(&payload[..a_len], amount, cutoff)?;
+            let b = lift_extended_formula(&payload[a_len..], amount, cutoff)?;
+            let mut p = a; p.extend(b); encode_node(5, &p)
+        }
+        6 => encode_node(6, &lift_extended_formula(payload, amount, cutoff.checked_add(1)?)?),
+        _ => None,
+    }
+}
+
+fn substitute_extended_term(data: &[u8], replacement: &[u8], binders: u32) -> Option<Vec<u8>> {
+    let (tag, payload, used) = extended_term_parts(data)?;
+    if used != data.len() { return None; }
+    if tag == 7 { return Some(data.to_vec()); }
+    let index = u32::from_be_bytes(payload.try_into().ok()?);
+    if index == binders {
+        lift_extended_term(replacement, binders, 0)
+    } else {
+        encode_node(1, &if index > binders { index - 1 } else { index }.to_be_bytes())
+    }
+}
+
+fn substitute_extended_formula(data: &[u8], replacement: &[u8], binders: u32) -> Option<Vec<u8>> {
+    let (tag, payload, used) = node(data)?;
+    if used != data.len() { return None; }
+    match tag {
+        2 | 3 => {
+            let a_len = node(payload)?.2;
+            let a = substitute_extended_term(&payload[..a_len], replacement, binders)?;
+            let b = substitute_extended_term(&payload[a_len..], replacement, binders)?;
+            let mut p = a; p.extend(b); encode_node(tag, &p)
+        }
+        4 if payload.is_empty() => encode_node(4, &[]),
+        5 => {
+            let a_len = node(payload)?.2;
+            let a = substitute_extended_formula(&payload[..a_len], replacement, binders)?;
+            let b = substitute_extended_formula(&payload[a_len..], replacement, binders)?;
+            let mut p = a; p.extend(b); encode_node(5, &p)
+        }
+        6 => encode_node(6, &substitute_extended_formula(payload, replacement, binders.checked_add(1)?)?),
+        _ => None,
+    }
+}
+
+fn extended_binary_formula(formula: &[u8], wanted: u8) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (tag, payload, used) = node(formula)?;
+    if tag != wanted || used != formula.len() { return None; }
+    let first = if wanted == 2 || wanted == 3 {
+        node(payload)?.2
+    } else {
+        node(payload)?.2
+    };
+    Some((payload[..first].to_vec(), payload[first..].to_vec()))
+}
+
+fn extended_forall_body(formula: &[u8]) -> Option<Vec<u8>> {
+    let (tag, payload, used) = node(formula)?;
+    (tag == 6 && used == formula.len()).then(|| payload.to_vec())
+}
+
+fn same_extended_frame(a: &ExtendedJudgment, b: &ExtendedJudgment) -> bool {
+    a.depth == b.depth && a.context == b.context
+}
+
 fn scan_extended_judgment(data: &[u8]) -> Option<usize> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
@@ -991,8 +1084,8 @@ fn check_corpus_proof(
     }
     let mut total = 0usize;
     let mut used_claims = HashSet::new();
-    let mut final_judgment: Option<ExtendedJudgment> = None;
-    for _ in 0..count {
+    let mut steps: Vec<ExtendedJudgment> = Vec::with_capacity(count as usize);
+    for step_index in 0..count {
         let (rule, body, n) = node(payload.get(offset..)?)?;
         offset += n;
         let prefix = scan_extended_judgment(body)?;
@@ -1020,12 +1113,91 @@ fn check_corpus_proof(
         if !objects.is_subset(&declared_objects) {
             return None;
         }
+        let prior = |index: u32| -> Option<&ExtendedJudgment> {
+            (index < step_index).then(|| &steps[index as usize])
+        };
         match rule {
             1 => {
                 let index = take_u32(body, &mut at)? as usize;
                 if judgment.context.get(index) != Some(&judgment.conclusion) {
                     return None;
                 }
+            }
+            2 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let insertion = take_u32(body, &mut at)? as usize;
+                let inserted_len = scan_extended_formula_len(body.get(at..)?, judgment.depth, 1)?;
+                let inserted = body[at..at + inserted_len].to_vec(); at += inserted_len;
+                let mut inserted_objects = HashSet::new();
+                scan_extended_formula(&inserted, judgment.depth, 1, &mut inserted_objects)?;
+                let mut expected = premise.context.clone();
+                if insertion > expected.len() { return None; }
+                expected.insert(insertion, inserted);
+                if !inserted_objects.is_subset(&declared_objects)
+                    || premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                    || expected != judgment.context { return None; }
+            }
+            3 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let index = take_u32(body, &mut at)? as usize;
+                let mut expected = judgment.context.clone();
+                let duplicate = expected.get(index)?.clone(); expected.insert(index + 1, duplicate);
+                if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                    || premise.context != expected { return None; }
+            }
+            4 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let index = take_u32(body, &mut at)? as usize;
+                let mut expected = premise.context.clone();
+                if index.checked_add(1)? >= expected.len() { return None; }
+                expected.swap(index, index + 1);
+                if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                    || expected != judgment.context { return None; }
+            }
+            5 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                if !same_extended_frame(premise, &judgment) || premise.conclusion != encode_node(4, &[])? {
+                    return None;
+                }
+            }
+            6 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let (antecedent, consequent) = extended_binary_formula(&judgment.conclusion, 5)?;
+                let mut expected = judgment.context.clone(); expected.push(antecedent);
+                if premise.depth != judgment.depth || premise.context != expected
+                    || premise.conclusion != consequent { return None; }
+            }
+            7 => {
+                let major = prior(take_u32(body, &mut at)?)?;
+                let minor = prior(take_u32(body, &mut at)?)?;
+                let (antecedent, consequent) = extended_binary_formula(&major.conclusion, 5)?;
+                if !same_extended_frame(major, &judgment) || !same_extended_frame(minor, &judgment)
+                    || minor.conclusion != antecedent || judgment.conclusion != consequent { return None; }
+            }
+            8 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let (inner, outer_false) = extended_binary_formula(&premise.conclusion, 5)?;
+                let (candidate, inner_false) = extended_binary_formula(&inner, 5)?;
+                let falsity = encode_node(4, &[])?;
+                if !same_extended_frame(premise, &judgment) || outer_false != falsity
+                    || inner_false != falsity || candidate != judgment.conclusion { return None; }
+            }
+            9 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let forall_body = extended_forall_body(&judgment.conclusion)?;
+                let lifted: Option<Vec<_>> = judgment.context.iter()
+                    .map(|formula| lift_extended_formula(formula, 1, 0)).collect();
+                if premise.depth != judgment.depth.checked_add(1)? || premise.context != lifted?
+                    || premise.conclusion != forall_body { return None; }
+            }
+            10 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let mut term_objects = HashSet::new();
+                let term_len = scan_extended_term(body.get(at..)?, judgment.depth, &mut term_objects)?;
+                let term = &body[at..at + term_len]; at += term_len;
+                let template = extended_forall_body(&premise.conclusion)?;
+                if !term_objects.is_subset(&declared_objects) || !same_extended_frame(premise, &judgment)
+                    || substitute_extended_formula(&template, term, 0)? != judgment.conclusion { return None; }
             }
             11 => {
                 let mut term_objects = HashSet::new();
@@ -1040,6 +1212,36 @@ fn check_corpus_proof(
                 {
                     return None;
                 }
+            }
+            12 => {
+                let premise = prior(take_u32(body, &mut at)?)?;
+                let (left, right) = extended_binary_formula(&premise.conclusion, 3)?;
+                let mut pair = right; pair.extend(left);
+                if !same_extended_frame(premise, &judgment)
+                    || judgment.conclusion != encode_node(3, &pair)? { return None; }
+            }
+            13 => {
+                let left_premise = prior(take_u32(body, &mut at)?)?;
+                let right_premise = prior(take_u32(body, &mut at)?)?;
+                let (left, middle) = extended_binary_formula(&left_premise.conclusion, 3)?;
+                let (middle2, right) = extended_binary_formula(&right_premise.conclusion, 3)?;
+                let mut pair = left; pair.extend(right);
+                if !same_extended_frame(left_premise, &judgment)
+                    || !same_extended_frame(right_premise, &judgment) || middle != middle2
+                    || judgment.conclusion != encode_node(3, &pair)? { return None; }
+            }
+            14 => {
+                let equality = prior(take_u32(body, &mut at)?)?;
+                let property = prior(take_u32(body, &mut at)?)?;
+                let template_len = scan_extended_formula_len(body.get(at..)?, judgment.depth.checked_add(1)?, 1)?;
+                let template = body[at..at + template_len].to_vec(); at += template_len;
+                let mut template_objects = HashSet::new();
+                scan_extended_formula(&template, judgment.depth.checked_add(1)?, 1, &mut template_objects)?;
+                let (left, right) = extended_binary_formula(&equality.conclusion, 3)?;
+                if !template_objects.is_subset(&declared_objects)
+                    || !same_extended_frame(equality, &judgment) || !same_extended_frame(property, &judgment)
+                    || property.conclusion != substitute_extended_formula(&template, &left, 0)?
+                    || judgment.conclusion != substitute_extended_formula(&template, &right, 0)? { return None; }
             }
             24 => {
                 if judgment.depth != 0 || !judgment.context.is_empty() {
@@ -1060,9 +1262,9 @@ fn check_corpus_proof(
         if at != body.len() {
             return None;
         }
-        final_judgment = Some(judgment);
+        steps.push(judgment);
     }
-    let final_judgment = final_judgment?;
+    let final_judgment = steps.last()?;
     if offset != payload.len()
         || final_judgment.depth != 0
         || !final_judgment.context.is_empty()

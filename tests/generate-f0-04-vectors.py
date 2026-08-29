@@ -207,6 +207,7 @@ base_claim = claim(base_formula)
 base_id = claim_id(base_claim)
 base_tape = Tape(); base_reflexive = base_tape.add(11, 1, [], eq(var(0), var(0)), var(0)); base_tape.add(9, 0, [], base_formula, u32(base_reflexive))
 base_evidence = establishing_bare(bare_proof(base_formula, base_tape.steps))
+base_corpus_proof = proof(base_claim, base_tape.steps)
 dependent_claim = claim(base_formula, [ref(1, base_id)])
 reuse = proof(dependent_claim, [step(24, base_formula, base_id)])
 dependent_evidence = reuse
@@ -375,6 +376,7 @@ FIXED_ACCEPT_RESULTS = {
     "derived-object-name-empty": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=273b35215885b54312979cc88d7b40f9d711e8cc8f4b09ffd0ed543caff5ae7c",
     "derived-object-name-nil": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=273b35215885b54312979cc88d7b40f9d711e8cc8f4b09ffd0ed543caff5ae7c",
     "derived-object-non-reflexive-theorem": "ACCEPT claim=df469946f2633781ea02dedd7d57b57f348c41e4fec0449766cb5f91440c2785 proof=7e131bf1a7e2222f9fa5008d51e90324adb74990351306288347bbc28e6d22a6",
+    "unused-certified-object": "ACCEPT claim=fed40025d74a3174b4d1a13a70c7a75b6f67e75264e24e441c8c855a3eff31e1 proof=450c1a8c7724c02da177335494af20ba07a7d7847d8f93a01c6c38cd7846d574",
     "corpus-rule-01": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=8299dc0762340a8dc8d81cbf9c9d9c285d4a97ca2f03aff437fafa12dee6868f",
     "corpus-rule-02": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=21cf479abd8d68fba1829067a1503839be571fdcc57ec3d97daad05d0de7bc8c",
     "corpus-rule-03": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=1c6d651fe0b98cf25aca64d51929587c306c092cd0e9860dbcf375ad77a4e8ee",
@@ -418,6 +420,7 @@ positive = {
     "derived-object-name-empty": corpus([(unique_id, unique_claim, unique_evidence), (empty_id, empty_object, None)], [(empty_id, unique_id)], [("empty", 2, empty_id)], object_proof),
     "derived-object-name-nil": corpus([(unique_id, unique_claim, unique_evidence), (empty_id, empty_object, None)], [(empty_id, unique_id)], [("nil", 2, empty_id)], object_proof),
     "derived-object-non-reflexive-theorem": corpus([(unique_id, unique_claim, unique_evidence), (empty_id, empty_object, None)], [(empty_id, unique_id)], [], non_reflexive_proof),
+    "unused-certified-object": corpus([(unique_id, unique_claim, unique_evidence), (empty_id, empty_object, None)], [(empty_id, unique_id)], [], base_corpus_proof),
 }
 for rule, candidate in corpus_rule_controls.items():
     positive["corpus-rule-" + rule] = certified_object_corpus(candidate)

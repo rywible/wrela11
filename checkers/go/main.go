@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -23,6 +24,9 @@ const maxTapeLength = 65536
 const maxTapeJudgmentBytes = 512 << 10
 const maxJudgmentBytes = 65536
 const maxJournalBytes = 16 << 20
+const maxStateBytes = 2165
+const maxGenerationBytes = 128
+const maxIndexBytes = 8 << 10
 
 func reject() {
 	fmt.Println("REJECT")
@@ -1437,7 +1441,7 @@ func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]
 }
 
 func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
-	if len(data) < 11 || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
+	if len(data) < 11 || len(data) > maxProofBytes || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
 		return nil, nil, false
 	}
 	p := data[11:]
@@ -1770,15 +1774,15 @@ func encodeJournal(entries []journalEntry) ([]byte, bool) {
 		if len(e.request) > maxProofBytes {
 			return nil, false
 		}
+		if len(out) > maxJournalBytes-68-len(e.request) {
+			return nil, false
+		}
 		out = append(out, e.claim[:]...)
 		out = append(out, e.proof[:]...)
 		n := make([]byte, 4)
 		binary.BigEndian.PutUint32(n, uint32(len(e.request)))
 		out = append(out, n...)
 		out = append(out, e.request...)
-		if len(out) > maxJournalBytes {
-			return nil, false
-		}
 	}
 	return out, true
 }
@@ -1801,9 +1805,13 @@ func parseJournal(data []byte) ([]journalEntry, bool) {
 		at += 32
 		copy(e.proof[:], data[at:at+32])
 		at += 32
-		size := int(binary.BigEndian.Uint32(data[at : at+4]))
+		rawSize := binary.BigEndian.Uint32(data[at : at+4])
 		at += 4
-		if at+size > len(data) {
+		if rawSize > maxProofBytes {
+			return nil, false
+		}
+		size := int(rawSize)
+		if at > len(data)-size {
 			return nil, false
 		}
 		e.request = append([]byte{}, data[at:at+size]...)
@@ -1812,40 +1820,75 @@ func parseJournal(data []byte) ([]journalEntry, bool) {
 	}
 	return out, at == len(data)
 }
-func readJournalFile(path string) ([]byte, bool) {
+func sameRegularFile(before, other os.FileInfo) bool {
+	if !other.Mode().IsRegular() || !os.SameFile(before, other) ||
+		other.Size() != before.Size() || other.Mode() != before.Mode() ||
+		!other.ModTime().Equal(before.ModTime()) {
+		return false
+	}
+	beforeSec, beforeNsec, beforeOK := changeTime(before)
+	otherSec, otherNsec, otherOK := changeTime(other)
+	return beforeOK && otherOK && beforeSec == otherSec && beforeNsec == otherNsec
+}
+
+func openRegularCandidate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+}
+
+func readRegularFile(path string, limit int64) ([]byte, bool) {
 	before, e := os.Lstat(path)
-	if e != nil || !before.Mode().IsRegular() || before.Size() > maxJournalBytes {
+	if e != nil || !before.Mode().IsRegular() || before.Size() > limit {
 		return nil, false
 	}
-	file, e := os.Open(path)
+	file, e := openRegularCandidate(path)
 	if e != nil {
 		return nil, false
 	}
 	defer file.Close()
 	opened, e := file.Stat()
-	if e != nil || !opened.Mode().IsRegular() || opened.Size() != before.Size() || !os.SameFile(before, opened) {
+	if e != nil || !sameRegularFile(before, opened) {
 		return nil, false
 	}
-	data, e := io.ReadAll(io.LimitReader(file, maxJournalBytes+1))
-	if e != nil || len(data) > maxJournalBytes {
+	data, e := io.ReadAll(io.LimitReader(file, limit+1))
+	if e != nil || int64(len(data)) != before.Size() {
 		return nil, false
 	}
 	after, e := file.Stat()
 	afterPath, pathError := os.Lstat(path)
-	if e != nil || pathError != nil || !after.Mode().IsRegular() || !afterPath.Mode().IsRegular() ||
-		!os.SameFile(before, after) || !os.SameFile(before, afterPath) ||
-		after.Size() != before.Size() || afterPath.Size() != before.Size() ||
-		after.Mode() != before.Mode() || afterPath.Mode() != before.Mode() ||
-		!after.ModTime().Equal(before.ModTime()) || !afterPath.ModTime().Equal(before.ModTime()) {
-		return nil, false
-	}
-	beforeSec, beforeNsec, beforeOK := changeTime(before)
-	afterSec, afterNsec, afterOK := changeTime(after)
-	pathSec, pathNsec, pathOK := changeTime(afterPath)
-	if !beforeOK || !afterOK || !pathOK || beforeSec != afterSec || beforeNsec != afterNsec || beforeSec != pathSec || beforeNsec != pathNsec {
+	if e != nil || pathError != nil || !sameRegularFile(before, after) || !sameRegularFile(before, afterPath) {
 		return nil, false
 	}
 	return data, true
+}
+
+func readRegularRange(path string, offset int64, length int, limit int64) ([]byte, bool) {
+	before, e := os.Lstat(path)
+	if e != nil || !before.Mode().IsRegular() || before.Size() > limit || offset < 0 || length < 0 || offset > before.Size()-int64(length) {
+		return nil, false
+	}
+	file, e := openRegularCandidate(path)
+	if e != nil {
+		return nil, false
+	}
+	defer file.Close()
+	opened, e := file.Stat()
+	if e != nil || !sameRegularFile(before, opened) {
+		return nil, false
+	}
+	data := make([]byte, length)
+	if _, e = file.ReadAt(data, offset); e != nil {
+		return nil, false
+	}
+	after, e := file.Stat()
+	afterPath, pathError := os.Lstat(path)
+	if e != nil || pathError != nil || !sameRegularFile(before, after) || !sameRegularFile(before, afterPath) {
+		return nil, false
+	}
+	return data, true
+}
+
+func readJournalFile(path string) ([]byte, bool) {
+	return readRegularFile(path, maxJournalBytes)
 }
 
 func changeTime(info os.FileInfo) (int64, int64, bool) {
@@ -1878,13 +1921,38 @@ func parseCanonicalUint64(text string) (uint64, bool) {
 	return value, e == nil
 }
 
-func isCurrentCheckerView(view, checker string) bool {
+func requireDirectory(path string) bool {
+	info, e := os.Lstat(path)
+	return e == nil && info.Mode().IsDir()
+}
+
+func isLowerHex(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if (text[i] < '0' || text[i] > '9') && (text[i] < 'a' || text[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isCurrentCheckerView(view, checker string, ordinal uint64, checkpoint string) bool {
 	canonicalView, e := filepath.EvalSymlinks(view)
 	if e != nil || filepath.Base(canonicalView) != checker {
 		return false
 	}
 	generation := filepath.Dir(canonicalView)
-	if !strings.HasPrefix(filepath.Base(generation), "generation-") {
+	prefix := fmt.Sprintf("sha256:%d:", ordinal)
+	if !strings.HasPrefix(checkpoint, prefix) {
+		return false
+	}
+	digest := strings.TrimPrefix(checkpoint, prefix)
+	if len(digest) != 64 || !isLowerHex(digest) {
+		return false
+	}
+	base := fmt.Sprintf("generation-%020d-%s", ordinal, digest)
+	name := filepath.Base(generation)
+	suffix := strings.TrimPrefix(name, base+"-")
+	if name != base && (suffix == name || len(suffix) != 16 || !isLowerHex(suffix)) {
 		return false
 	}
 	current := filepath.Join(filepath.Dir(generation), "current")
@@ -1895,36 +1963,62 @@ func isCurrentCheckerView(view, checker string) bool {
 	resolved, e := filepath.EvalSymlinks(current)
 	return e == nil && resolved == generation
 }
-func writeSync(path string, data []byte) bool {
+
+// The coordinator fsyncs every staged file and directory before atomic publication.
+func writeStaged(path string, data []byte) bool {
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
 		return false
 	}
 	defer f.Close()
 	return func() bool {
-		if _, e = f.Write(data); e != nil {
-			return false
-		}
-		return f.Sync() == nil
+		n, e := f.Write(data)
+		return e == nil && n == len(data)
 	}()
 }
-func copyTree(src, dst string) bool {
+func materializePriorStore(src, dst string, entries []journalEntry) bool {
 	if os.Mkdir(dst, 0700) != nil {
 		return false
 	}
-	items, e := os.ReadDir(src)
-	if e != nil {
+	for _, name := range []string{"nodes", "proofs", "records", "requests"} {
+		if os.Mkdir(filepath.Join(dst, name), 0700) != nil {
+			return false
+		}
+	}
+	accepted, ok := acceptedFrom(entries)
+	if !ok {
 		return false
 	}
-	for _, item := range items {
-		from, to := filepath.Join(src, item.Name()), filepath.Join(dst, item.Name())
-		if item.IsDir() {
-			if !copyTree(from, to) {
+	for id := range accepted {
+		content, valid := readRegularFile(filepath.Join(src, "nodes", fmt.Sprintf("%x", id)), maxProofBytes)
+		if !valid {
+			return false
+		}
+		domain := "WRELA-CLAIM-ID-V1"
+		if len(content) > 0 && content[0] == 0x31 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1"
+		}
+		if sha256.Sum256(append(append([]byte(domain), 0), content...)) != id ||
+			!writeStaged(filepath.Join(dst, "nodes", fmt.Sprintf("%x", id)), content) {
+			return false
+		}
+	}
+	proofs := map[[32]byte]bool{}
+	for _, entry := range entries {
+		if !proofs[entry.proof] {
+			proof, valid := readRegularFile(filepath.Join(src, "proofs", fmt.Sprintf("%x", entry.proof)), maxProofBytes)
+			if !valid || sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proof...)) != entry.proof ||
+				!writeStaged(filepath.Join(dst, "proofs", fmt.Sprintf("%x", entry.proof)), proof) {
 				return false
 			}
-		} else {
-			data, e := os.ReadFile(from)
-			if e != nil || !writeSync(to, data) {
+			proofs[entry.proof] = true
+		}
+		if !persistPath(filepath.Join(dst, "requests", fmt.Sprintf("%x", entry.proof)), entry.request, maxProofBytes) {
+			return false
+		}
+		if bytes.HasPrefix(entry.request, []byte{'W', 'R', 'P', 'F'}) {
+			id, _, record, valid := reusableBare(entry.request)
+			if !valid || !persistRecord(filepath.Join(dst, "records", fmt.Sprintf("%x", id)), id, record) {
 				return false
 			}
 		}
@@ -2006,6 +2100,9 @@ func readLimited(path string) ([]byte, bool) {
 	return b, e == nil && len(b) <= maxProofBytes
 }
 func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []frontierEntry, string, bool) {
+	if !requireDirectory(view) || !requireDirectory(filepath.Join(view, "nodes")) || !requireDirectory(filepath.Join(view, "proofs")) {
+		return nil, 0, nil, "", false
+	}
 	journalData, ok := readJournalFile(filepath.Join(view, "journal"))
 	if !ok {
 		return nil, 0, nil, "", false
@@ -2014,8 +2111,8 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 	if !ok || uint64(len(entries)) != ordinal {
 		return nil, 0, nil, "", false
 	}
-	stateData, e := os.ReadFile(filepath.Join(view, "state"))
-	if e != nil {
+	stateData, ok := readRegularFile(filepath.Join(view, "state"), maxStateBytes)
+	if !ok {
 		return nil, 0, nil, "", false
 	}
 	count, stateFrontier, ok := decodeCorpusStateBytes(stateData)
@@ -2040,8 +2137,8 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 		}
 	}
 	cp := storeCheckpoint(n, frontier)
-	meta, e := os.ReadFile(filepath.Join(view, "generation"))
-	if e != nil || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
+	meta, ok := readRegularFile(filepath.Join(view, "generation"), maxGenerationBytes)
+	if !ok || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
 		return nil, 0, nil, "", false
 	}
 	for _, entry := range entries {
@@ -2070,12 +2167,12 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 		if requestClaim != entry.claim || requestProof != entry.proof {
 			return nil, 0, nil, "", false
 		}
-		nodeBytes, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", entry.claim)))
-		if e != nil || sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != entry.claim {
+		nodeBytes, valid := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", entry.claim)), maxProofBytes)
+		if !valid || sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != entry.claim {
 			return nil, 0, nil, "", false
 		}
-		proofBytes, e := os.ReadFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", entry.proof)))
-		if e != nil || sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...)) != entry.proof {
+		proofBytes, valid := readRegularFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", entry.proof)), maxProofBytes)
+		if !valid || sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...)) != entry.proof {
 			return nil, 0, nil, "", false
 		}
 	}
@@ -2098,8 +2195,11 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 		}
 		var id [32]byte
 		copy(id[:], raw)
-		content, e := os.ReadFile(filepath.Join(view, "nodes", item.Name()))
-		if e != nil {
+		if item.Name() != fmt.Sprintf("%x", id) || stored[id] {
+			return nil, 0, nil, "", false
+		}
+		content, valid := readRegularFile(filepath.Join(view, "nodes", item.Name()), maxProofBytes)
+		if !valid {
 			return nil, 0, nil, "", false
 		}
 		domain := "WRELA-CLAIM-ID-V1"
@@ -2134,18 +2234,44 @@ func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []front
 		}
 		var id [32]byte
 		copy(id[:], raw)
-		if item.IsDir() || !expectedProofs[id] {
+		if item.Name() != fmt.Sprintf("%x", id) || item.IsDir() || !expectedProofs[id] {
 			return nil, 0, nil, "", false
 		}
 	}
 	return entries, n, frontier, cp, true
 }
-func persistFile(dir string, id [32]byte, data []byte) bool {
-	path := filepath.Join(dir, fmt.Sprintf("%x", id))
-	if old, e := os.ReadFile(path); e == nil {
-		return bytes.Equal(old, data)
+func persistPath(path string, data []byte, limit int64) bool {
+	if _, e := os.Lstat(path); e == nil {
+		old, ok := readRegularFile(path, limit)
+		return ok && bytes.Equal(old, data)
+	} else if !os.IsNotExist(e) {
+		return false
 	}
-	return writeSync(path, data)
+	return writeStaged(path, data)
+}
+func persistRecord(path string, id [32]byte, data []byte) bool {
+	if _, e := os.Lstat(path); e == nil {
+		existing, ok := readRegularFile(path, maxJournalBytes)
+		if !ok {
+			return false
+		}
+		contentTag, _, contentUsed, ok := node(existing)
+		if !ok {
+			return false
+		}
+		evidenceTag, proof, evidenceUsed, ok := node(existing[contentUsed:])
+		if !ok || contentTag != 0x30 || evidenceTag != 0x33 || contentUsed+evidenceUsed != len(existing) {
+			return false
+		}
+		existingID, _, canonical, ok := reusableBare(proof)
+		return ok && existingID == id && bytes.Equal(canonical, existing)
+	} else if !os.IsNotExist(e) {
+		return false
+	}
+	return writeStaged(path, data)
+}
+func persistFile(dir string, id [32]byte, data []byte) bool {
+	return persistPath(filepath.Join(dir, fmt.Sprintf("%x", id)), data, maxProofBytes)
 }
 func wrciAvailable(data []byte) ([]corpusEntry, map[[32]byte][32]byte, bool) {
 	if len(data) < 11 || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) {
@@ -2214,6 +2340,16 @@ func validateCandidateStore(view string, request []byte, entries []journalEntry)
 		}
 		claim := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), claimNode...))
 		proof := sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...))
+		_, claimDependencies, _, _, ok := parseContentNode(claimNode)
+		if !ok {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		requiredObjects := map[[32]byte]bool{}
+		for _, dependency := range claimDependencies {
+			if dependency.kind == 2 {
+				requiredObjects[dependency.id] = true
+			}
+		}
 		accepted, ok := acceptedFrom(entries)
 		if !ok {
 			return zero, zero, nil, nil, nil, 0, false
@@ -2225,8 +2361,8 @@ func validateCandidateStore(view string, request []byte, entries []journalEntry)
 		additions := []corpusEntry{}
 		for _, item := range available {
 			if item.kind == 1 {
-				stored, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", item.id)))
-				if e != nil || !accepted[item.id] || !bytes.Equal(stored, item.content) {
+				stored, valid := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", item.id)), maxProofBytes)
+				if !valid || !accepted[item.id] || !bytes.Equal(stored, item.content) {
 					return zero, zero, nil, nil, nil, 0, false
 				}
 			} else {
@@ -2234,7 +2370,9 @@ func validateCandidateStore(view string, request []byte, entries []journalEntry)
 				if !found || !accepted[cert] {
 					return zero, zero, nil, nil, nil, 0, false
 				}
-				additions = append(additions, item)
+				if requiredObjects[item.id] {
+					additions = append(additions, item)
+				}
 			}
 		}
 		return claim, proof, claimNode, proofBytes, additions, 0, true
@@ -2259,8 +2397,8 @@ func validateCandidateStore(view string, request []byte, entries []journalEntry)
 		if !acceptedIDs[d.id] {
 			return zero, zero, nil, nil, nil, 0, false
 		}
-		content, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)))
-		if e != nil {
+		content, valid := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)), maxProofBytes)
+		if !valid {
 			return zero, zero, nil, nil, nil, 0, false
 		}
 		kind, children, formula, used, ok := parseContentNode(content)
@@ -2284,15 +2422,30 @@ func writeDerived(view string, entries []journalEntry, frontier []frontierEntry)
 		if os.MkdirAll(dir, 0700) != nil {
 			return false
 		}
-		if !writeSync(filepath.Join(dir, "root"), []byte(storeCheckpoint(uint64(len(entries)), frontier))) {
+		if !writeStaged(filepath.Join(dir, "root"), []byte(storeCheckpoint(uint64(len(entries)), frontier))) {
 			return false
 		}
 	}
 	leaves := make([][32]byte, len(entries))
-	journalOffset := 15
 	for i, e := range entries {
 		leaves[i] = admissionLeaf(e.claim, e.proof, e.request)
 	}
+	var tree *merkleTree
+	if len(leaves) == 0 && len(frontier) != 0 {
+		return false
+	} else if len(leaves) != 0 {
+		var ok bool
+		tree, ok = buildMerkleTree(leaves)
+		if !ok || tree.hash != frontierRoot(frontier) {
+			return false
+		}
+	}
+	type authorization struct {
+		index, offset int
+	}
+	authorizations := map[[32]byte]authorization{}
+	certifications := map[[32]byte][32]byte{}
+	journalOffset := 15
 	for i, e := range entries {
 		ids := [][32]byte{e.claim}
 		if bytes.HasPrefix(e.request, []byte{'W', 'R', 'P', 'F'}) {
@@ -2320,29 +2473,8 @@ func writeDerived(view string, entries []journalEntry, frontier []frontierEntry)
 				ids = append(ids, d.id)
 			}
 		}
-		path, ok := merklePath(leaves, i)
-		if !ok {
-			return false
-		}
 		for _, id := range ids {
-			text := fmt.Sprintf("%d %d %x %x %d %x\n", i, journalOffset, e.claim, e.proof, len(e.request), sha256.Sum256(e.request))
-			for _, step := range path {
-				side := "R"
-				if step.left {
-					side = "L"
-				}
-				text += fmt.Sprintf("%s %x\n", side, step.hash)
-			}
-			p := filepath.Join(view, "indexes", fmt.Sprintf("%x", id))
-			os.Remove(p)
-			if !writeSync(p, []byte(text)) {
-				return false
-			}
-			a := filepath.Join(view, "authorizations", fmt.Sprintf("%x", id))
-			os.Remove(a)
-			if !writeSync(a, []byte(fmt.Sprintf("%d %x %x\n", i, e.claim, e.proof))) {
-				return false
-			}
+			authorizations[id] = authorization{i, journalOffset}
 		}
 		if bytes.HasPrefix(e.request, []byte{'W', 'R', 'C', 'I'}) {
 			_, certs, ok := wrciAvailable(e.request)
@@ -2350,14 +2482,34 @@ func writeDerived(view string, entries []journalEntry, frontier []frontierEntry)
 				return false
 			}
 			for object, claim := range certs {
-				p := filepath.Join(view, "certifications", fmt.Sprintf("%x", object))
-				os.Remove(p)
-				if !writeSync(p, []byte(fmt.Sprintf("%x\n", claim))) {
-					return false
-				}
+				certifications[object] = claim
 			}
 		}
 		journalOffset += 68 + len(e.request)
+	}
+	for id, auth := range authorizations {
+		e := entries[auth.index]
+		path, ok := tree.path(auth.index)
+		if !ok {
+			return false
+		}
+		text := fmt.Sprintf("%d %d %x %x %d %x\n", auth.index, auth.offset, e.claim, e.proof, len(e.request), sha256.Sum256(e.request))
+		for _, step := range path {
+			side := "R"
+			if step.left {
+				side = "L"
+			}
+			text += fmt.Sprintf("%s %x\n", side, step.hash)
+		}
+		if !writeStaged(filepath.Join(view, "indexes", fmt.Sprintf("%x", id)), []byte(text)) ||
+			!writeStaged(filepath.Join(view, "authorizations", fmt.Sprintf("%x", id)), []byte(fmt.Sprintf("%d %x %x\n", auth.index, e.claim, e.proof))) {
+			return false
+		}
+	}
+	for object, claim := range certifications {
+		if !writeStaged(filepath.Join(view, "certifications", fmt.Sprintf("%x", object)), []byte(fmt.Sprintf("%x\n", claim))) {
+			return false
+		}
 	}
 	return true
 }
@@ -2367,96 +2519,125 @@ type pathStep struct {
 	hash [32]byte
 }
 
-func subtreeRoot(leaves [][32]byte) ([32]byte, bool) {
-	var zero [32]byte
-	if len(leaves) == 1 {
-		return leaves[0], true
-	}
-	if len(leaves) == 0 {
-		return zero, false
-	}
-	k := 1
-	for k*2 < len(leaves) {
-		k *= 2
-	}
-	left, ok := subtreeRoot(leaves[:k])
-	if !ok {
-		return zero, false
-	}
-	right, ok := subtreeRoot(leaves[k:])
-	if !ok {
-		return zero, false
-	}
-	b := append([]byte{1}, left[:]...)
-	b = append(b, right[:]...)
-	return sha256.Sum256(b), true
+type merkleTree struct {
+	size        int
+	hash        [32]byte
+	left, right *merkleTree
 }
-func merklePath(leaves [][32]byte, index int) ([]pathStep, bool) {
-	if index < 0 || index >= len(leaves) {
+
+func buildMerkleTree(leaves [][32]byte) (*merkleTree, bool) {
+	if len(leaves) == 0 {
 		return nil, false
 	}
 	if len(leaves) == 1 {
+		return &merkleTree{size: 1, hash: leaves[0]}, true
+	}
+	split := 1
+	for split*2 < len(leaves) {
+		split *= 2
+	}
+	left, ok := buildMerkleTree(leaves[:split])
+	if !ok {
+		return nil, false
+	}
+	right, ok := buildMerkleTree(leaves[split:])
+	if !ok {
+		return nil, false
+	}
+	b := append([]byte{1}, left.hash[:]...)
+	b = append(b, right.hash[:]...)
+	return &merkleTree{size: len(leaves), hash: sha256.Sum256(b), left: left, right: right}, true
+}
+
+func (tree *merkleTree) path(index int) ([]pathStep, bool) {
+	if tree == nil || index < 0 || index >= tree.size {
+		return nil, false
+	}
+	if tree.size == 1 {
 		return nil, true
 	}
-	k := 1
-	for k*2 < len(leaves) {
-		k *= 2
-	}
-	if index < k {
-		p, ok := merklePath(leaves[:k], index)
-		if !ok {
-			return nil, false
-		}
-		root, ok := subtreeRoot(leaves[k:])
-		return append(p, pathStep{false, root}), ok
-	}
-	p, ok := merklePath(leaves[k:], index-k)
-	if !ok {
+	if tree.left == nil || tree.right == nil {
 		return nil, false
 	}
-	root, ok := subtreeRoot(leaves[:k])
-	return append(p, pathStep{true, root}), ok
+	if index < tree.left.size {
+		path, ok := tree.left.path(index)
+		return append(path, pathStep{false, tree.right.hash}), ok
+	}
+	path, ok := tree.right.path(index - tree.left.size)
+	return append(path, pathStep{true, tree.left.hash}), ok
 }
-func authDependency(view string, id [32]byte, root [32]byte) bool {
-	data, e := os.ReadFile(filepath.Join(view, "indexes", fmt.Sprintf("%x", id)))
-	if e != nil {
+func merklePathSides(count, index uint64) ([]bool, bool) {
+	if count == 0 || index >= count {
+		return nil, false
+	}
+	if count == 1 {
+		return nil, true
+	}
+	split := uint64(1) << (bits.Len64(count-1) - 1)
+	if index < split {
+		path, ok := merklePathSides(split, index)
+		return append(path, false), ok
+	}
+	path, ok := merklePathSides(count-split, index-split)
+	return append(path, true), ok
+}
+func authDependency(view string, id [32]byte, root [32]byte, count uint64) bool {
+	data, ok := readRegularFile(filepath.Join(view, "indexes", fmt.Sprintf("%x", id)), maxIndexBytes)
+	if !ok || len(data) == 0 || data[len(data)-1] != '\n' {
 		return false
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	body := string(data[:len(data)-1])
+	if body == "" || strings.ContainsRune(body, '\r') {
+		return false
+	}
+	lines := strings.Split(body, "\n")
+	for _, line := range lines {
+		if line == "" {
+			return false
+		}
+	}
 	head := strings.Split(lines[0], " ")
 	if len(head) != 6 {
 		return false
 	}
-	offset, e := strconv.ParseInt(head[1], 10, 64)
-	if e != nil {
+	leafIndex, valid := parseCanonicalUint64(head[0])
+	if !valid {
 		return false
 	}
+	expectedSides, valid := merklePathSides(count, leafIndex)
+	if !valid || len(expectedSides) != len(lines)-1 {
+		return false
+	}
+	offsetValue, valid := parseCanonicalUint64(head[1])
+	if !valid || offsetValue > maxJournalBytes {
+		return false
+	}
+	offset := int64(offsetValue)
 	claimBytes, e := hex.DecodeString(head[2])
-	if e != nil {
+	if e != nil || len(claimBytes) != 32 || head[2] != strings.ToLower(head[2]) {
 		return false
 	}
 	proofBytes, e := hex.DecodeString(head[3])
-	if e != nil {
+	if e != nil || len(proofBytes) != 32 || head[3] != strings.ToLower(head[3]) {
 		return false
 	}
 	var claim, proof [32]byte
 	copy(claim[:], claimBytes)
 	copy(proof[:], proofBytes)
-	requestLen, e := strconv.Atoi(head[4])
-	if e != nil || requestLen < 0 {
+	requestLength, valid := parseCanonicalUint64(head[4])
+	if !valid || requestLength > maxProofBytes {
+		return false
+	}
+	requestLen := int(requestLength)
+	if offset < 15 || offset > int64(maxJournalBytes-68-requestLen) {
 		return false
 	}
 	cachedRequestHash, e := hex.DecodeString(head[5])
-	if e != nil || len(cachedRequestHash) != 32 {
+	if e != nil || len(cachedRequestHash) != 32 || head[5] != strings.ToLower(head[5]) {
 		return false
 	}
-	journal, e := os.Open(filepath.Join(view, "journal"))
-	if e != nil {
-		return false
-	}
-	defer journal.Close()
-	record := make([]byte, 68+requestLen)
-	if _, e = journal.ReadAt(record, offset); e != nil {
+	record, ok := readRegularRange(filepath.Join(view, "journal"), offset, 68+requestLen, maxJournalBytes)
+	if !ok {
 		return false
 	}
 	actualRequestHash := sha256.Sum256(record[68:])
@@ -2464,13 +2645,13 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 		return false
 	}
 	digest := admissionLeaf(claim, proof, record[68:])
-	for _, line := range lines[1:] {
+	for pathIndex, line := range lines[1:] {
 		parts := strings.Split(line, " ")
 		if len(parts) != 2 {
 			return false
 		}
 		raw, e := hex.DecodeString(parts[1])
-		if e != nil {
+		if e != nil || len(raw) != 32 || parts[1] != strings.ToLower(parts[1]) || expectedSides[pathIndex] != (parts[0] == "L") {
 			return false
 		}
 		var sibling [32]byte
@@ -2493,11 +2674,11 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 	if id == claim {
 		return true
 	}
-	nodeBytes, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", claim)))
-	if e == nil && sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != claim {
+	nodeBytes, nodeOK := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", claim)), maxProofBytes)
+	if nodeOK && sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != claim {
 		return false
 	}
-	if e == nil && len(nodeBytes) > 0 && nodeBytes[0] == 0x30 {
+	if nodeOK && len(nodeBytes) > 0 && nodeBytes[0] == 0x30 {
 		_, deps, _, _, ok := parseContentNode(nodeBytes)
 		if ok {
 			for _, d := range deps {
@@ -2507,11 +2688,11 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 			}
 		}
 	}
-	p, e := os.ReadFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", proof)))
-	if e == nil && sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), p...)) != proof {
+	p, proofOK := readRegularFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", proof)), maxProofBytes)
+	if proofOK && sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), p...)) != proof {
 		return false
 	}
-	if e == nil && bytes.HasPrefix(p, []byte{'W', 'R', 'P', 'F'}) {
+	if proofOK && bytes.HasPrefix(p, []byte{'W', 'R', 'P', 'F'}) {
 		derived, _, _, ok := reusableBare(p)
 		return ok && derived == id
 	}
@@ -2519,8 +2700,11 @@ func authDependency(view string, id [32]byte, root [32]byte) bool {
 }
 func validateCandidateWarm(view string, request []byte, ordinal uint64, expected string) ([32]byte, [32]byte, int, bool) {
 	var zero [32]byte
-	state, e := os.ReadFile(filepath.Join(view, "state"))
-	if e != nil {
+	if !requireDirectory(view) || !requireDirectory(filepath.Join(view, "indexes")) || !requireDirectory(filepath.Join(view, "nodes")) || !requireDirectory(filepath.Join(view, "proofs")) {
+		return zero, zero, 0, false
+	}
+	state, ok := readRegularFile(filepath.Join(view, "state"), maxStateBytes)
+	if !ok {
 		return zero, zero, 0, false
 	}
 	count, frontier, ok := decodeCorpusStateBytes(state)
@@ -2531,8 +2715,8 @@ func validateCandidateWarm(view string, request []byte, ordinal uint64, expected
 	if cp != expected {
 		return zero, zero, 0, false
 	}
-	meta, e := os.ReadFile(filepath.Join(view, "generation"))
-	if e != nil || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
+	meta, ok := readRegularFile(filepath.Join(view, "generation"), maxGenerationBytes)
+	if !ok || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
 		return zero, zero, 0, false
 	}
 	if bytes.HasPrefix(request, []byte{'W', 'R', 'P', 'F'}) {
@@ -2555,11 +2739,11 @@ func validateCandidateWarm(view string, request []byte, ordinal uint64, expected
 	indexes := map[[32]byte]int{}
 	accepted := map[[32]byte]bool{}
 	for _, d := range deps {
-		if !authDependency(view, d.id, root) {
+		if !authDependency(view, d.id, root, count) {
 			return zero, zero, 0, false
 		}
-		content, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)))
-		if e != nil {
+		content, valid := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)), maxProofBytes)
+		if !valid {
 			return zero, zero, 0, false
 		}
 		kind, children, formula, used, ok := parseContentNode(content)
@@ -2581,6 +2765,9 @@ func validateCandidateWarm(view string, request []byte, ordinal uint64, expected
 	return claim, proof, len(entries), true
 }
 func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64) (string, bool) {
+	if ordinal == 0 {
+		return "", false
+	}
 	entries, count, frontier, cp, ok := validateStore(prior, ordinal-1)
 	if !ok || cp != priorCP {
 		return "", false
@@ -2597,18 +2784,10 @@ func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64
 	if !ok || next != ordinal || storeCheckpoint(next, newFrontier) != nextCP {
 		return "", false
 	}
-	if !copyTree(prior, dest) {
+	if !materializePriorStore(prior, dest, entries) {
 		return "", false
 	}
-	for _, n := range []string{"authorizations", "certifications", "indexes", "offsets", "tiles", "cache"} {
-		os.RemoveAll(filepath.Join(dest, n))
-	}
-	for _, n := range []string{"journal", "state", "generation"} {
-		if os.Remove(filepath.Join(dest, n)) != nil {
-			return "", false
-		}
-	}
-	if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !writeSync(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), request) {
+	if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !persistPath(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), request, maxProofBytes) {
 		return "", false
 	}
 	for _, item := range additions {
@@ -2622,13 +2801,13 @@ func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64
 			return "", false
 		}
 		recordPath := filepath.Join(dest, "records", fmt.Sprintf("%x", id))
-		if _, e := os.Stat(recordPath); os.IsNotExist(e) && !writeSync(recordPath, record) {
+		if !persistRecord(recordPath, id, record) {
 			return "", false
 		}
 	}
 	entries = append(entries, journalEntry{claim, proof, request})
 	journal, ok := encodeJournal(entries)
-	if !ok || !writeSync(filepath.Join(dest, "journal"), journal) || !writeSync(filepath.Join(dest, "state"), encodeStoreState(next, newFrontier)) || !writeSync(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", next, nextCP))) || !writeDerived(dest, entries, newFrontier) {
+	if !ok || !writeStaged(filepath.Join(dest, "journal"), journal) || !writeStaged(filepath.Join(dest, "state"), encodeStoreState(next, newFrontier)) || !writeStaged(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", next, nextCP))) || !writeDerived(dest, entries, newFrontier) {
 		return "", false
 	}
 	return fmt.Sprintf("PREPARED claim=%x proof=%x checkpoint=%s frontier=%x\n", claim, proof, nextCP, encodeStoreState(next, newFrontier)), true
@@ -2650,6 +2829,9 @@ func countIdentities(view string) (int, bool) {
 	return len(nodes) + len(proofs), e == nil
 }
 func reconstructStore(source, dest string, ordinal uint64, replay bool, expectedCheckpoint string) (string, bool) {
+	if !requireDirectory(source) || !requireDirectory(filepath.Join(source, "nodes")) || !requireDirectory(filepath.Join(source, "proofs")) {
+		return "", false
+	}
 	data, ok := readJournalFile(filepath.Join(source, "journal"))
 	if !ok {
 		return "", false
@@ -2672,21 +2854,21 @@ func reconstructStore(source, dest string, ordinal uint64, replay bool, expected
 		if !ok || claim != expected.claim || proof != expected.proof {
 			return "", false
 		}
-		sourceClaim, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", claim)))
-		if e != nil || !bytes.Equal(sourceClaim, claimNode) {
+		sourceClaim, valid := readRegularFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", claim)), maxProofBytes)
+		if !valid || !bytes.Equal(sourceClaim, claimNode) {
 			return "", false
 		}
-		sourceProof, e := os.ReadFile(filepath.Join(source, "proofs", fmt.Sprintf("%x", proof)))
-		if e != nil || !bytes.Equal(sourceProof, proofBytes) {
+		sourceProof, valid := readRegularFile(filepath.Join(source, "proofs", fmt.Sprintf("%x", proof)), maxProofBytes)
+		if !valid || !bytes.Equal(sourceProof, proofBytes) {
 			return "", false
 		}
 		for _, item := range additions {
-			sourceNode, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", item.id)))
-			if e != nil || !bytes.Equal(sourceNode, item.content) {
+			sourceNode, valid := readRegularFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", item.id)), maxProofBytes)
+			if !valid || !bytes.Equal(sourceNode, item.content) {
 				return "", false
 			}
 		}
-		if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !writeSync(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), expected.request) {
+		if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !persistPath(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), expected.request, maxProofBytes) {
 			return "", false
 		}
 		for _, item := range additions {
@@ -2696,15 +2878,15 @@ func reconstructStore(source, dest string, ordinal uint64, replay bool, expected
 		}
 		if bytes.HasPrefix(expected.request, []byte{'W', 'R', 'P', 'F'}) {
 			id, content, record, ok := reusableBare(expected.request)
-			sourceNode, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", id)))
-			if e != nil || !bytes.Equal(sourceNode, content) {
+			sourceNode, valid := readRegularFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", id)), maxProofBytes)
+			if !valid || !bytes.Equal(sourceNode, content) {
 				return "", false
 			}
 			if !ok || !persistFile(filepath.Join(dest, "nodes"), id, content) {
 				return "", false
 			}
 			p := filepath.Join(dest, "records", fmt.Sprintf("%x", id))
-			if _, e := os.Stat(p); os.IsNotExist(e) && !writeSync(p, record) {
+			if !persistRecord(p, id, record) {
 				return "", false
 			}
 		}
@@ -2723,10 +2905,13 @@ func reconstructStore(source, dest string, ordinal uint64, replay bool, expected
 		return "", false
 	}
 	journal, ok := encodeJournal(entries)
-	if !ok || !writeSync(filepath.Join(dest, "journal"), journal) || !writeSync(filepath.Join(dest, "state"), encodeStoreState(count, frontier)) || !writeSync(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", count, cp))) || !writeDerived(dest, entries, frontier) {
+	if !ok || !writeStaged(filepath.Join(dest, "journal"), journal) || !writeStaged(filepath.Join(dest, "state"), encodeStoreState(count, frontier)) || !writeStaged(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", count, cp))) || !writeDerived(dest, entries, frontier) {
 		return "", false
 	}
-	identities, _ := countIdentities(dest)
+	identities, valid := countIdentities(dest)
+	if !valid {
+		return "", false
+	}
 	if replay {
 		return fmt.Sprintf("REPLAYED admissions=%d identities=%d checkpoint=%s mode=cold proof_replays=%d corpus_nodes_loaded=%d\n", count, identities, cp, count, loads), true
 	}
@@ -2752,7 +2937,7 @@ func storeDispatch(args []string) bool {
 			frontier := []frontierEntry{}
 			journal, _ := encodeJournal(nil)
 			cp := storeCheckpoint(0, frontier)
-			ok = ok && writeSync(filepath.Join(view, "journal"), journal) && writeSync(filepath.Join(view, "state"), encodeStoreState(0, frontier)) && writeSync(filepath.Join(view, "generation"), []byte("0:"+cp+"\n")) && writeDerived(view, nil, frontier)
+			ok = ok && writeStaged(filepath.Join(view, "journal"), journal) && writeStaged(filepath.Join(view, "state"), encodeStoreState(0, frontier)) && writeStaged(filepath.Join(view, "generation"), []byte("0:"+cp+"\n")) && writeDerived(view, nil, frontier)
 			output = cp + "\n"
 		}
 	case "--store-validate":
@@ -2788,7 +2973,7 @@ func storeDispatch(args []string) bool {
 		}
 	case "--store-warm":
 		if len(args) == 6 {
-			if ordinal, valid := parseCanonicalUint64(args[4]); valid && isCurrentCheckerView(args[2], "go") {
+			if ordinal, valid := parseCanonicalUint64(args[4]); valid && isCurrentCheckerView(args[2], "go", ordinal, args[5]) {
 				if request, valid := readLimited(args[3]); valid {
 					claim, proof, reads, valid := validateCandidateWarm(args[2], request, ordinal, args[5])
 					if valid {

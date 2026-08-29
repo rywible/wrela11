@@ -76,6 +76,15 @@ object_cold=$(WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" 
 case "$object_cold" in REPLAYED\ admissions=2\ identities=6\ checkpoint=*\ mode=cold\ proof_replays=2\ corpus_nodes_loaded=2) ;; *) printf 'Derived Object replay failed: %s\n' "$object_cold" >&2; exit 1;; esac
 printf '%s\n' 'regression: canonical Claims and certified Derived Objects persist and remain lazily reusable'
 
+unused_object_store="$build_dir/unused-object-corpus"
+"$repo/corpus-store" init "$unused_object_store"
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" "$repo/corpus-store" admit "$unused_object_store" "$vectors/unique-foundation.proof" >/dev/null
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" "$repo/corpus-store" admit "$unused_object_store" "$vectors/accept-unused-certified-object.corpus" >/dev/null
+for checker in rust go; do
+  test ! -e "$unused_object_store/current/$checker/nodes/6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032"
+done
+printf '%s\n' 'regression: unused available Derived Objects do not enter Certified Corpus State'
+
 replay_source="$build_dir/replay-source"
 replay_dest="$build_dir/replay-dest"
 "$repo/corpus-store" init "$replay_source"

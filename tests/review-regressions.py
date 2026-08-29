@@ -13,11 +13,16 @@ import threading
 import time
 
 MAX_JOURNAL = 16 << 20
+MAX_INPUT = 1 << 20
 GENESIS = "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
 def sha(data):
     return hashlib.sha256(data).digest()
+
+
+def binary_node(tag, payload):
+    return bytes([tag]) + struct.pack(">I", len(payload)) + payload
 
 
 def leaf(claim, proof, request):
@@ -60,12 +65,50 @@ def journal(entries):
     return out
 
 
+def padded_valid_wrci(build, size, label):
+    output = build / f"{label}-valid-wrci.corpus"
+    source = (build / "f0-04-vectors" / "accept-reuse-accepted-claim.corpus").read_bytes()
+    offset = 11
+    available_count = struct.unpack(">I", source[offset:offset + 4])[0]
+    offset += 4
+    first_identity = None
+    for _ in range(available_count):
+        declared = source[offset:offset + 32]
+        offset += 32
+        if first_identity is None:
+            first_identity = declared
+        content_tag = source[offset]
+        content_size = 5 + struct.unpack(">I", source[offset + 1:offset + 5])[0]
+        offset += content_size
+        if content_tag == 0x30:
+            evidence_size = 5 + struct.unpack(">I", source[offset + 1:offset + 5])[0]
+            offset += evidence_size
+    certification_count = struct.unpack(">I", source[offset:offset + 4])[0]
+    offset += 4 + certification_count * 64
+    name_count_offset = offset
+    name_count = struct.unpack(">I", source[offset:offset + 4])[0]
+    offset += 4
+    assert available_count > 0 and first_identity is not None and name_count == 0
+    name_length = size - len(source) - 37
+    assert name_length >= 0
+    payload = source[11:name_count_offset] + struct.pack(">I", 1)
+    payload += struct.pack(">I", name_length) + b"a" * name_length + b"\x01" + first_identity
+    payload += source[offset:]
+    request = b"WRCI\0\x01\x01" + struct.pack(">I", len(payload)) + payload
+    assert len(request) == size
+    output.write_bytes(request)
+    return output
+
+
 def run(args, timeout=8):
     return subprocess.run(args, capture_output=True, timeout=timeout)
 
 
 def reject(args, case, timeout=8):
-    result = run(args, timeout)
+    try:
+        result = run(args, timeout)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(f"{case}: checker did not reject within {timeout} seconds") from error
     if result.returncode == 0 or result.stdout != b"REJECT\n":
         raise AssertionError(f"{case}: expected canonical rejection, got {(result.returncode, result.stdout)!r}")
     return case
@@ -138,9 +181,391 @@ def strict_ordinals(build, checker, language, executed):
             checker, "--store-prepare", os.fspath(view), os.fspath(candidate), cp,
             next_cp, os.fspath(dest), invalid,
         ], f"ordinal.prepare.{language}.{invalid!r}"))
+    zero_dest = build / f"ordinal-{language}-prepare-zero"
+    executed.add(reject([
+        checker, "--store-prepare", os.fspath(view), os.fspath(candidate), cp,
+        next_cp, os.fspath(zero_dest), "0",
+    ], f"ordinal.prepare.{language}.zero"))
     for invalid in ("+0", "00", " 0", "0 "):
         dest = build / f"ordinal-{language}-init-{invalid.encode().hex()}"
         executed.add(reject([checker, "--store-init", os.fspath(dest), invalid], f"ordinal.init.{language}.{invalid!r}"))
+
+
+def complete_input_boundaries(build, checker, language, executed):
+    view = build / "warm-corpus" / "current" / language
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    exact = padded_valid_wrci(build, MAX_INPUT, "maximum")
+    expected = (
+        b"ACCEPT claim=90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3 "
+        b"proof=3117e12a22ed5a5c724ccfa01547de4c951b3e2a58bfc85dd3609dc904f87521\n"
+    )
+    executed.add(accept(
+        [checker, os.fspath(exact)], expected,
+        f"resource.complete-input-at-limit.{language}",
+    ))
+    request = padded_valid_wrci(build, MAX_INPUT + 1, "oversized")
+    executed.add(reject([
+        checker, "--store-propose", os.fspath(view), os.fspath(request), checkpoint,
+    ], f"resource.store-propose-complete-input.{language}"))
+
+
+def index_length_boundaries(build, checker, language, executed):
+    source = build / "warm-corpus"
+    store = build / f"index-length-overflow-{language}"
+    shutil.copytree(source, store, symlinks=True)
+    identity = "90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3"
+    index = store / "current" / language / "indexes" / identity
+    lines = index.read_text().splitlines()
+    head = lines[0].split(" ")
+    head[4] = str(sys.maxsize)
+    lines[0] = " ".join(head)
+    index.write_text("\n".join(lines) + "\n")
+    view = store / "current" / language
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+    executed.add(reject([
+        checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
+    ], f"resource.index-request-length.{language}"))
+
+
+def index_grammar_boundaries(build, checker, language, executed):
+    source = build / "warm-corpus"
+    identity = "90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3"
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+
+    def mutate_head(text, field, value):
+        lines = text.splitlines()
+        head = lines[0].split(" ")
+        head[field] = value(head[field])
+        lines[0] = " ".join(head)
+        return "\n".join(lines) + "\n"
+
+    mutations = (
+        ("extra-line", lambda text: text + "\n"),
+        ("missing-final-lf", lambda text: text.rstrip("\n")),
+        ("signed-offset", lambda text: mutate_head(text, 1, lambda value: "+" + value)),
+        ("uppercase-identity", lambda text: mutate_head(text, 2, str.upper)),
+        ("wrong-leaf-index", lambda text: mutate_head(text, 0, lambda value: str(int(value) - 1))),
+    )
+    for label, mutate in mutations:
+        store = build / f"index-grammar-{label}-{language}"
+        shutil.copytree(source, store, symlinks=True)
+        view = store / "current" / language
+        index = view / "indexes" / identity
+        index.write_text(mutate(index.read_text()))
+        checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+        executed.add(reject([
+            checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
+        ], f"canonical.index-{label}.{language}"))
+
+
+def special_file_boundaries(build, checker, language, executed):
+    source = build / "warm-corpus"
+    identity = "90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3"
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+    for label, relative in (
+        ("state", pathlib.Path("state")),
+        ("generation", pathlib.Path("generation")),
+        ("index", pathlib.Path("indexes") / identity),
+        ("journal", pathlib.Path("journal")),
+        ("node", pathlib.Path("nodes") / identity),
+    ):
+        store = build / f"special-file-{label}-{language}"
+        shutil.copytree(source, store, symlinks=True)
+        view = store / "current" / language
+        checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+        target = view / relative
+        target.unlink()
+        os.mkfifo(target)
+        executed.add(reject([
+            checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
+        ], f"resource.special-file-{label}.{language}", timeout=2))
+
+
+def special_directory_boundaries(build, checker, language, executed):
+    source = build / "warm-corpus"
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+    for label in ("indexes", "nodes"):
+        store = build / f"special-directory-{label}-{language}"
+        shutil.copytree(source, store, symlinks=True)
+        view = store / "current" / language
+        checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+        target = view / label
+        external = store / f"external-{label}-{language}"
+        shutil.copytree(target, external)
+        shutil.rmtree(target)
+        target.symlink_to(external, target_is_directory=True)
+        executed.add(reject([
+            checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
+        ], f"authority.symlinked-{label}-directory.{language}"))
+
+
+def generation_name_binding(build, checker, language, executed):
+    source = build / "warm-corpus"
+    store = build / f"generation-name-binding-{language}"
+    shutil.copytree(source, store, symlinks=True)
+    current = store / "current"
+    prior_name = os.readlink(current)
+    forged_name = "generation-00000000000000000003-" + "0" * 64
+    (store / prior_name).rename(store / forged_name)
+    current.unlink()
+    current.symlink_to(forged_name, target_is_directory=True)
+    view = current / language
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+    executed.add(reject([
+        checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
+    ], f"authority.generation-name-binding.{language}"))
+
+    suffix_store = build / f"generation-name-suffix-{language}"
+    shutil.copytree(source, suffix_store, symlinks=True)
+    suffix_current = suffix_store / "current"
+    canonical_name = os.readlink(suffix_current)
+    suffixed_name = canonical_name + "-0123456789abcdef"
+    (suffix_store / canonical_name).rename(suffix_store / suffixed_name)
+    suffix_current.unlink()
+    suffix_current.symlink_to(suffixed_name, target_is_directory=True)
+    suffix_view = suffix_current / language
+    expected = (
+        b"ACCEPT claim=20d7568179b98f146bbee4360ee4e2a20d16b7cc7daf718db8da8bb24de14c8a "
+        b"proof=d606d5aae0022402915f83bd83a42e0821ab12e0210a6f26e1d9f0e58fd94035 "
+        b"mode=warm dependency_reads=1 proof_replays=0 corpus_nodes_loaded=1\n"
+    )
+    executed.add(accept([
+        checker, "--store-warm", os.fspath(suffix_view), os.fspath(candidate), "2", checkpoint,
+    ], expected, f"authority.generation-name-suffix.{language}"))
+
+
+def prepare_special_file_boundaries(build, checker, language, executed):
+    source = build / "warm-corpus"
+    store = build / f"prepare-special-file-{language}"
+    shutil.copytree(source, store, symlinks=True)
+    view = store / "current" / language
+    target = view / "cache" / "root"
+    target.unlink()
+    os.mkfifo(target)
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    candidate = build / "f0-04-vectors" / "accept-changed-dependency-changes-claim-identity.candidate"
+    proposal = run([checker, "--store-propose", os.fspath(view), os.fspath(candidate), checkpoint])
+    if proposal.returncode != 0:
+        raise AssertionError(f"resource.prepare-special-file-setup.{language}: valid proposal setup failed")
+    next_checkpoint = re.search(rb"checkpoint=(sha256:[^ ]+)", proposal.stdout).group(1).decode()
+    destination = build / f"prepare-special-file-destination-{language}"
+    prepared = proposal.stdout.replace(b"PROPOSE ", b"PREPARED ", 1)
+    executed.add(accept([
+        checker, "--store-prepare", os.fspath(view), os.fspath(candidate), checkpoint,
+        next_checkpoint, os.fspath(destination), "3",
+    ], prepared, f"resource.prepare-special-file.{language}", timeout=2))
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(destination), "3"],
+        (next_checkpoint + "\n").encode(),
+        f"resource.prepare-special-file-result.{language}",
+    ))
+
+
+def canonical_store_filenames(build, checker, language, executed):
+    source = build / "warm-corpus"
+    store = build / f"store-filename-alias-{language}"
+    shutil.copytree(source, store, symlinks=True)
+    view = store / "current" / language
+    identity = "90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3"
+    canonical = view / "nodes" / identity
+    alias = view / "nodes" / identity.upper()
+    if alias.exists():
+        return
+    shutil.copy2(canonical, alias)
+    executed.add(reject(
+        [checker, "--store-validate", os.fspath(view), "2"],
+        f"canonical.store-node-filename.{language}",
+    ))
+
+
+def utf8_store_filename(build, checker, language, executed):
+    source = build / "persistent-corpus" / "current" / language
+    view = build / f"utf8-store-filename-{language}"
+    shutil.copytree(source, view)
+    name = "a😀" + "b" * 59
+    assert len(name.encode()) == 64
+    node = next((view / "nodes").iterdir())
+    shutil.copy2(node, view / "nodes" / name)
+    executed.add(reject(
+        [checker, "--store-validate", os.fspath(view), "1"],
+        f"canonical.utf8-store-node-filename.{language}",
+    ))
+
+
+def repeated_admission(build, checker, language, executed):
+    view = build / "warm-corpus" / "current" / language
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    candidate = build / "f0-04-vectors" / "accept-reuse-accepted-claim.candidate"
+    proposal = run([checker, "--store-propose", os.fspath(view), os.fspath(candidate), checkpoint])
+    if proposal.returncode != 0:
+        raise AssertionError(f"persistence.repeated-admission-setup.{language}: valid proposal setup failed")
+    next_checkpoint = re.search(rb"checkpoint=(sha256:[^ ]+)", proposal.stdout).group(1).decode()
+    destination = build / f"repeated-admission-{language}"
+    prepared = proposal.stdout.replace(b"PROPOSE ", b"PREPARED ", 1)
+    executed.add(accept([
+        checker, "--store-prepare", os.fspath(view), os.fspath(candidate), checkpoint,
+        next_checkpoint, os.fspath(destination), "3",
+    ], prepared, f"persistence.repeated-admission.{language}"))
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(destination), "3"],
+        (next_checkpoint + "\n").encode(),
+        f"persistence.repeated-admission-result.{language}",
+    ))
+    replay = build / f"repeated-admission-replay-{language}"
+    replayed = (
+        f"REPLAYED admissions=3 identities=5 checkpoint={next_checkpoint} "
+        "mode=cold proof_replays=3 corpus_nodes_loaded=3\n"
+    ).encode()
+    executed.add(accept([
+        checker, "--store-replay", os.fspath(destination), os.fspath(replay), "3", next_checkpoint,
+    ], replayed, f"persistence.repeated-admission-replay.{language}"))
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(replay), "3"],
+        (next_checkpoint + "\n").encode(),
+        f"persistence.repeated-admission-replay-result.{language}",
+    ))
+
+
+def journal_request_boundaries(build, checker, language, executed):
+    view = build / f"oversized-journal-request-{language}"
+    (view / "nodes").mkdir(parents=True)
+    (view / "proofs").mkdir()
+    claim_node = binary_node(0x30, struct.pack(">I", 0) + binary_node(0x04, b""))
+    request_size = MAX_INPUT + 1
+    request = binary_node(0x32, claim_node + b"\0" * (request_size - 5 - len(claim_node)))
+    assert len(request) == request_size
+    claim = sha(b"WRELA-CLAIM-ID-V1\0" + claim_node)
+    proof = sha(b"WRELA-PROOF-ID-V1\0" + request)
+    (view / "nodes" / claim.hex()).write_bytes(claim_node)
+    (view / "proofs" / proof.hex()).write_bytes(request)
+    frontier = {0: leaf(claim, proof, request)}
+    cp = checkpoint(1, frontier)
+    (view / "journal").write_bytes(journal([(claim, proof, request)]))
+    (view / "state").write_bytes(state(1, frontier))
+    (view / "generation").write_text(f"1:{cp}\n")
+    executed.add(reject(
+        [checker, "--store-validate", os.fspath(view), "1"],
+        f"resource.journal-entry-request-size.{language}",
+    ))
+
+
+def large_repeated_replay(build, checker, language, executed):
+    source = build / "persistent-corpus" / "current" / language
+    view = build / f"large-repeated-replay-source-{language}"
+    (view / "nodes").parent.mkdir(parents=True)
+    shutil.copytree(source / "nodes", view / "nodes")
+    shutil.copytree(source / "proofs", view / "proofs")
+    request = (build / "golden.proof").read_bytes()
+    claim = bytes.fromhex("8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c")
+    proof = bytes.fromhex("52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282")
+    count = 2_000
+    entry = claim + proof + struct.pack(">I", len(request)) + request
+    (view / "journal").write_bytes(b"WRAJ\0\1\1" + struct.pack(">Q", count) + entry * count)
+    frontier = {}
+    digest = leaf(claim, proof, request)
+    for ordinal in range(count):
+        append_frontier(ordinal, frontier, digest)
+    cp = checkpoint(count, frontier)
+    (view / "state").write_bytes(state(count, frontier))
+    (view / "generation").write_text(f"{count}:{cp}\n")
+    published = build / f"large-repeated-replay-result-{language}"
+    generation = published / f"generation-{count:020}-{frontier_root(frontier).hex()}"
+    generation.mkdir(parents=True)
+    (published / "current").symlink_to(generation.name, target_is_directory=True)
+    destination = generation / language
+    expected = (
+        f"REPLAYED admissions={count} identities=3 checkpoint={cp} "
+        f"mode=cold proof_replays={count} corpus_nodes_loaded={count}\n"
+    ).encode()
+    executed.add(accept([
+        checker, "--store-replay", os.fspath(view), os.fspath(destination), str(count), cp,
+    ], expected, f"resource.large-repeated-replay.{language}", timeout=12))
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(destination), str(count)],
+        (cp + "\n").encode(),
+        f"resource.large-repeated-replay-result.{language}",
+    ))
+    candidate = build / "f0-04-vectors" / "accept-reuse-accepted-claim.candidate"
+    warm = (
+        b"ACCEPT claim=90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3 "
+        b"proof=3117e12a22ed5a5c724ccfa01547de4c951b3e2a58bfc85dd3609dc904f87521 "
+        b"mode=warm dependency_reads=1 proof_replays=0 corpus_nodes_loaded=1\n"
+    )
+    executed.add(accept([
+        checker, "--store-warm", os.fspath(destination), os.fspath(candidate), str(count), cp,
+    ], warm, f"resource.large-repeated-warm.{language}"))
+
+
+def large_unique_replay(build, checker, language, executed):
+    view = build / f"large-unique-replay-source-{language}"
+    (view / "nodes").mkdir(parents=True)
+    (view / "proofs").mkdir()
+    variable = binary_node(1, struct.pack(">I", 0))
+    equality = binary_node(3, variable + variable)
+    claim_node = binary_node(6, equality)
+
+    def judgment(depth, conclusion):
+        return struct.pack(">II", depth, 0) + conclusion
+
+    def step(rule, depth, conclusion, arguments=b""):
+        return binary_node(rule, judgment(depth, conclusion) + arguments)
+
+    def request(depth):
+        steps = (
+            step(11, depth, equality, variable),
+            step(11, 1, equality, variable),
+            step(9, 0, claim_node, struct.pack(">I", 1)),
+        )
+        payload = claim_node + struct.pack(">I", len(steps)) + b"".join(steps)
+        return b"WRPF\0\1\1" + struct.pack(">I", len(payload)) + payload
+
+    claim = sha(b"WRELA-CLAIM-ID-V1\0" + claim_node)
+    reusable = binary_node(0x30, struct.pack(">I", 0) + claim_node)
+    reusable_id = sha(b"WRELA-CLAIM-ID-V1\0" + reusable)
+    (view / "nodes" / claim.hex()).write_bytes(claim_node)
+    (view / "nodes" / reusable_id.hex()).write_bytes(reusable)
+    count = 2_000
+    records = bytearray()
+    frontier = {}
+    for ordinal in range(count):
+        proof_bytes = request(ordinal + 1)
+        proof = sha(b"WRELA-PROOF-ID-V1\0" + proof_bytes)
+        (view / "proofs" / proof.hex()).write_bytes(proof_bytes)
+        records += claim + proof + struct.pack(">I", len(proof_bytes)) + proof_bytes
+        append_frontier(ordinal, frontier, leaf(claim, proof, proof_bytes))
+    cp = checkpoint(count, frontier)
+    (view / "journal").write_bytes(b"WRAJ\0\1\1" + struct.pack(">Q", count) + records)
+    (view / "state").write_bytes(state(count, frontier))
+    (view / "generation").write_text(f"{count}:{cp}\n")
+    published = build / f"large-unique-replay-result-{language}"
+    generation = published / f"generation-{count:020}-{frontier_root(frontier).hex()}"
+    generation.mkdir(parents=True)
+    (published / "current").symlink_to(generation.name, target_is_directory=True)
+    destination = generation / language
+    expected = (
+        f"REPLAYED admissions={count} identities={count + 2} checkpoint={cp} "
+        f"mode=cold proof_replays={count} corpus_nodes_loaded={count}\n"
+    ).encode()
+    executed.add(accept([
+        checker, "--store-replay", os.fspath(view), os.fspath(destination), str(count), cp,
+    ], expected, f"resource.large-unique-replay.{language}", timeout=12))
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(destination), str(count)],
+        (cp + "\n").encode(),
+        f"resource.large-unique-replay-result.{language}",
+        timeout=12,
+    ))
+    candidate = build / "f0-04-vectors" / "accept-reuse-accepted-claim.candidate"
+    warm = (
+        b"ACCEPT claim=90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3 "
+        b"proof=3117e12a22ed5a5c724ccfa01547de4c951b3e2a58bfc85dd3609dc904f87521 "
+        b"mode=warm dependency_reads=1 proof_replays=0 corpus_nodes_loaded=1\n"
+    )
+    executed.add(accept([
+        checker, "--store-warm", os.fspath(destination), os.fspath(candidate), str(count), cp,
+    ], warm, f"resource.large-unique-warm.{language}"))
 
 
 def success_grammar(build, checker, language, executed):
@@ -286,6 +711,19 @@ def main():
     for language, checker in checkers.items():
         forge_authority(build, checker, language, executed)
         strict_ordinals(build, checker, language, executed)
+        complete_input_boundaries(build, checker, language, executed)
+        index_length_boundaries(build, checker, language, executed)
+        index_grammar_boundaries(build, checker, language, executed)
+        special_file_boundaries(build, checker, language, executed)
+        special_directory_boundaries(build, checker, language, executed)
+        generation_name_binding(build, checker, language, executed)
+        prepare_special_file_boundaries(build, checker, language, executed)
+        canonical_store_filenames(build, checker, language, executed)
+        utf8_store_filename(build, checker, language, executed)
+        repeated_admission(build, checker, language, executed)
+        journal_request_boundaries(build, checker, language, executed)
+        large_repeated_replay(build, checker, language, executed)
+        large_unique_replay(build, checker, language, executed)
         success_grammar(build, checker, language, executed)
         journal_boundaries(build, checker, language, executed)
         for operation in ("validate", "replay"):

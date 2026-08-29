@@ -12,6 +12,9 @@ const MAX_TAPE_LENGTH: u32 = 65_536;
 const MAX_TAPE_JUDGMENT_BYTES: usize = 512 << 10;
 const MAX_JUDGMENT_BYTES: usize = 65_536;
 const MAX_JOURNAL_BYTES: usize = 16 << 20;
+const MAX_STATE_BYTES: u64 = 2_165;
+const MAX_GENERATION_BYTES: u64 = 128;
+const MAX_INDEX_BYTES: u64 = 8 << 10;
 
 fn reject() -> ! {
     println!("REJECT");
@@ -1038,6 +1041,7 @@ fn check_corpus_proof(
 
 fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if data.len() < 11
+        || data.len() > MAX_PROOF_BYTES as usize
         || &data[..7] != b"WRCI\0\x01\x01"
         || u32::from_be_bytes(data[7..11].try_into().ok()?) as usize != data.len() - 11
     {
@@ -1372,12 +1376,21 @@ fn append_frontier(
 }
 
 fn decode_hex_id(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 {
         return None;
     }
     let mut out = [0u8; 32];
     for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
+        *byte = nibble(bytes[i * 2])?.checked_mul(16)? + nibble(bytes[i * 2 + 1])?;
     }
     Some(out)
 }
@@ -1471,13 +1484,17 @@ fn journal_bytes(entries: &[JournalEntry]) -> Option<Vec<u8>> {
     let mut out = b"WRAJ\0\x01\x01".to_vec();
     out.extend_from_slice(&(entries.len() as u64).to_be_bytes());
     for e in entries {
+        if e.request.len() > MAX_PROOF_BYTES as usize {
+            return None;
+        }
+        let record_len = 68usize.checked_add(e.request.len())?;
+        if out.len() > MAX_JOURNAL_BYTES.checked_sub(record_len)? {
+            return None;
+        }
         out.extend_from_slice(&e.claim);
         out.extend_from_slice(&e.proof);
         out.extend_from_slice(&(u32::try_from(e.request.len()).ok()?).to_be_bytes());
         out.extend_from_slice(&e.request);
-        if out.len() > MAX_JOURNAL_BYTES {
-            return None;
-        }
     }
     Some(out)
 }
@@ -1498,6 +1515,9 @@ fn parse_journal(data: &[u8]) -> Option<Vec<JournalEntry>> {
         at += 32;
         let n = u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize;
         at += 4;
+        if n > MAX_PROOF_BYTES as usize {
+            return None;
+        }
         let request = data.get(at..at + n)?.to_vec();
         at += n;
         out.push(JournalEntry {
@@ -1511,60 +1531,108 @@ fn parse_journal(data: &[u8]) -> Option<Vec<JournalEntry>> {
     }
     Some(out)
 }
-fn read_journal_file(path: &std::path::Path) -> Option<Vec<u8>> {
-    let before = fs::symlink_metadata(path).ok()?;
-    if !before.file_type().is_file() || before.len() > MAX_JOURNAL_BYTES as u64 {
-        return None;
+fn open_regular_candidate(path: &std::path::Path) -> Option<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x0800 | 0x0002_0000);
     }
-    let mut file = fs::File::open(path).ok()?;
-    let opened = file.metadata().ok()?;
-    if !opened.file_type().is_file() || opened.len() != before.len() {
-        return None;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x0004 | 0x0100);
+    }
+    options.open(path).ok()
+}
+
+fn same_regular_file(before: &fs::Metadata, other: &fs::Metadata) -> bool {
+    if !other.file_type().is_file() || before.len() != other.len() {
+        return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if before.dev() != opened.dev() || before.ino() != opened.ino() {
-            return None;
+        if before.dev() != other.dev()
+            || before.ino() != other.ino()
+            || before.mode() != other.mode()
+            || before.mtime() != other.mtime()
+            || before.mtime_nsec() != other.mtime_nsec()
+            || before.ctime() != other.ctime()
+            || before.ctime_nsec() != other.ctime_nsec()
+        {
+            return false;
         }
+    }
+    true
+}
+
+fn read_regular_file(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    let before = fs::symlink_metadata(path).ok()?;
+    if !before.file_type().is_file() || before.len() > limit {
+        return None;
+    }
+    let mut file = open_regular_candidate(path)?;
+    let opened = file.metadata().ok()?;
+    if !same_regular_file(&before, &opened) {
+        return None;
     }
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_JOURNAL_BYTES as u64 + 1)
+        .take(limit.checked_add(1)?)
         .read_to_end(&mut bytes)
         .ok()?;
     let after = file.metadata().ok()?;
     let after_path = fs::symlink_metadata(path).ok()?;
-    if bytes.len() > MAX_JOURNAL_BYTES
-        || !after.file_type().is_file()
-        || !after_path.file_type().is_file()
-        || after.len() != before.len()
-        || after_path.len() != before.len()
+    if bytes.len() as u64 != before.len()
+        || !same_regular_file(&before, &after)
+        || !same_regular_file(&before, &after_path)
     {
         return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let stable = |other: &fs::Metadata| {
-            before.dev() == other.dev()
-                && before.ino() == other.ino()
-                && before.mode() == other.mode()
-                && before.len() == other.len()
-                && before.mtime() == other.mtime()
-                && before.mtime_nsec() == other.mtime_nsec()
-                && before.ctime() == other.ctime()
-                && before.ctime_nsec() == other.ctime_nsec()
-        };
-        if !stable(&after) || !stable(&after_path) {
-            return None;
-        }
     }
     Some(bytes)
 }
 
-fn parse_canonical_u64(value: &std::ffi::OsStr) -> Option<u64> {
-    let text = value.to_str()?;
+fn read_regular_range(
+    path: &std::path::Path,
+    offset: u64,
+    length: usize,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let before = fs::symlink_metadata(path).ok()?;
+    let end = offset.checked_add(u64::try_from(length).ok()?)?;
+    if !before.file_type().is_file() || before.len() > limit || end > before.len() {
+        return None;
+    }
+    let mut file = open_regular_candidate(path)?;
+    if !same_regular_file(&before, &file.metadata().ok()?) {
+        return None;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = vec![0u8; length];
+    file.read_exact(&mut bytes).ok()?;
+    if !same_regular_file(&before, &file.metadata().ok()?)
+        || !same_regular_file(&before, &fs::symlink_metadata(path).ok()?)
+    {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn read_journal_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    read_regular_file(path, MAX_JOURNAL_BYTES as u64)
+}
+
+fn parse_canonical_u64_text(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
     if bytes.is_empty()
         || (bytes[0] == b'0' && bytes.len() != 1)
@@ -1576,14 +1644,49 @@ fn parse_canonical_u64(value: &std::ffi::OsStr) -> Option<u64> {
     text.parse().ok()
 }
 
-fn is_current_checker_view(view: &std::path::Path, checker: &str) -> Option<()> {
+fn parse_canonical_u64(value: &std::ffi::OsStr) -> Option<u64> {
+    parse_canonical_u64_text(value.to_str()?)
+}
+
+fn require_directory(path: &std::path::Path) -> Option<()> {
+    fs::symlink_metadata(path)
+        .ok()?
+        .file_type()
+        .is_dir()
+        .then_some(())
+}
+
+fn is_current_checker_view(
+    view: &std::path::Path,
+    checker: &str,
+    ordinal: u64,
+    checkpoint: &str,
+) -> Option<()> {
     let canonical_view = fs::canonicalize(view).ok()?;
     if canonical_view.file_name()?.to_str()? != checker {
         return None;
     }
     let generation = canonical_view.parent()?;
     let generation_name = generation.file_name()?.to_str()?;
-    if !generation_name.starts_with("generation-") {
+    let digest = checkpoint.strip_prefix(&format!("sha256:{ordinal}:"))?;
+    if digest.len() != 64
+        || digest
+            .bytes()
+            .any(|byte| !byte.is_ascii_digit() && !(b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let base = format!("generation-{ordinal:020}-{digest}");
+    let name_valid = generation_name == base
+        || generation_name
+            .strip_prefix(&(base + "-"))
+            .is_some_and(|suffix| {
+                suffix.len() == 16
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            });
+    if !name_valid {
         return None;
     }
     let root = generation.parent()?;
@@ -1595,7 +1698,8 @@ fn is_current_checker_view(view: &std::path::Path, checker: &str) -> Option<()> 
     }
     Some(())
 }
-fn write_sync(path: &std::path::Path, data: &[u8]) -> Option<()> {
+// The coordinator fsyncs every staged file and directory before atomic publication.
+fn write_staged(path: &std::path::Path, data: &[u8]) -> Option<()> {
     use std::io::Write;
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -1603,19 +1707,58 @@ fn write_sync(path: &std::path::Path, data: &[u8]) -> Option<()> {
         .open(path)
         .ok()?;
     f.write_all(data).ok()?;
-    f.sync_all().ok()?;
     Some(())
 }
-fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> Option<()> {
+fn materialize_prior_store(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    entries: &[JournalEntry],
+) -> Option<()> {
     fs::create_dir(dst).ok()?;
-    for item in fs::read_dir(src).ok()? {
-        let item = item.ok()?;
-        let from = item.path();
-        let to = dst.join(item.file_name());
-        if item.file_type().ok()?.is_dir() {
-            copy_tree(&from, &to)?
+    for name in ["nodes", "proofs", "records", "requests"] {
+        fs::create_dir(dst.join(name)).ok()?;
+    }
+    for id in accepted_from(entries)? {
+        let content = read_regular_file(
+            &src.join("nodes").join(head_hex(&id)),
+            MAX_PROOF_BYTES,
+        )?;
+        let domain = if content.first() == Some(&0x31) {
+            b"WRELA-FORMAL-OBJECT-ID-V1".as_slice()
         } else {
-            fs::copy(&from, &to).ok()?;
+            b"WRELA-CLAIM-ID-V1".as_slice()
+        };
+        if sha256(&[domain, b"\0", content.as_slice()].concat()) != id {
+            return None;
+        }
+        write_staged(&dst.join("nodes").join(head_hex(&id)), &content)?;
+    }
+    let mut proofs = HashSet::new();
+    for entry in entries {
+        if proofs.insert(entry.proof) {
+            let proof = read_regular_file(
+                &src.join("proofs").join(head_hex(&entry.proof)),
+                MAX_PROOF_BYTES,
+            )?;
+            if sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof.as_slice()].concat())
+                != entry.proof
+            {
+                return None;
+            }
+            write_staged(&dst.join("proofs").join(head_hex(&entry.proof)), &proof)?;
+        }
+        persist_path(
+            &dst.join("requests").join(head_hex(&entry.proof)),
+            &entry.request,
+            MAX_PROOF_BYTES,
+        )?;
+        if entry.request.starts_with(b"WRPF") {
+            let (id, _, record) = reusable_bare(&entry.request)?;
+            persist_record(
+                &dst.join("records").join(head_hex(&id)),
+                &id,
+                &record,
+            )?;
         }
     }
     Some(())
@@ -1679,11 +1822,14 @@ fn validate_store(
     view: &std::path::Path,
     ordinal: u64,
 ) -> Option<(Vec<JournalEntry>, u64, Vec<(u8, [u8; 32])>, String)> {
+    require_directory(view)?;
+    require_directory(&view.join("nodes"))?;
+    require_directory(&view.join("proofs"))?;
     let entries = parse_journal(&read_journal_file(&view.join("journal"))?)?;
     if entries.len() as u64 != ordinal {
         return None;
     }
-    let state_bytes = fs::read(view.join("state")).ok()?;
+    let state_bytes = read_regular_file(&view.join("state"), MAX_STATE_BYTES)?;
     let (count, state_frontier) = decode_corpus_state_bytes(&state_bytes)?;
     if count != ordinal {
         return None;
@@ -1698,7 +1844,13 @@ fn validate_store(
         return None;
     }
     let cp = store_checkpoint(n, &frontier);
-    if fs::read_to_string(view.join("generation")).ok()? != format!("{}:{}\n", ordinal, cp) {
+    if String::from_utf8(read_regular_file(
+        &view.join("generation"),
+        MAX_GENERATION_BYTES,
+    )?)
+    .ok()?
+        != format!("{}:{}\n", ordinal, cp)
+    {
         return None;
     }
     for e in &entries {
@@ -1718,27 +1870,27 @@ fn validate_store(
         if request_ids != (e.claim, e.proof) {
             return None;
         }
-        let node = fs::read(
-            view.join("nodes").join(
+        let node = read_regular_file(
+            &view.join("nodes").join(
                 e.claim
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>(),
             ),
-        )
-        .ok()?;
+            MAX_PROOF_BYTES,
+        )?;
         if sha256(&[b"WRELA-CLAIM-ID-V1\0".as_slice(), node.as_slice()].concat()) != e.claim {
             return None;
         }
-        let proof = fs::read(
-            view.join("proofs").join(
+        let proof = read_regular_file(
+            &view.join("proofs").join(
                 e.proof
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>(),
             ),
-        )
-        .ok()?;
+            MAX_PROOF_BYTES,
+        )?;
         if sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof.as_slice()].concat()) != e.proof {
             return None;
         }
@@ -1746,27 +1898,54 @@ fn validate_store(
     let accepted = accepted_from(&entries)?; let mut stored = HashSet::new();
     for item in fs::read_dir(view.join("nodes")).ok()? {
         let item=item.ok()?; if !item.file_type().ok()?.is_file(){return None;}
-        let id=decode_hex_id(item.file_name().to_str()?)?; let content=fs::read(item.path()).ok()?;
+        let name=item.file_name(); let name=name.to_str()?; let id=decode_hex_id(name)?;
+        if name != head_hex(&id) || !stored.insert(id) { return None; }
+        let content=read_regular_file(&item.path(), MAX_PROOF_BYTES)?;
         let domain=if content.first()==Some(&0x31){b"WRELA-FORMAL-OBJECT-ID-V1".as_slice()}else{b"WRELA-CLAIM-ID-V1".as_slice()};
-        if sha256(&[domain,b"\0",content.as_slice()].concat())!=id{return None;} stored.insert(id);
+        if sha256(&[domain,b"\0",content.as_slice()].concat())!=id{return None;}
     }
     if stored != accepted { return None; }
     let expected_proofs: HashSet<_> = entries.iter().map(|e|e.proof).collect(); let mut stored_proofs=HashSet::new();
-    for item in fs::read_dir(view.join("proofs")).ok()? { let item=item.ok()?;if !item.file_type().ok()?.is_file(){return None;}stored_proofs.insert(decode_hex_id(item.file_name().to_str()?)?); }
+    for item in fs::read_dir(view.join("proofs")).ok()? { let item=item.ok()?;if !item.file_type().ok()?.is_file(){return None;}let name=item.file_name();let name=name.to_str()?;let id=decode_hex_id(name)?;if name!=head_hex(&id)||!stored_proofs.insert(id){return None;} }
     if stored_proofs != expected_proofs { return None; }
     Some((entries, n, frontier, cp))
 }
-fn persist_file(dir: &std::path::Path, id: &[u8; 32], bytes: &[u8]) -> Option<()> {
-    let name = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let path = dir.join(name);
-    if path.exists() {
-        if fs::read(path).ok()? != bytes {
-            return None;
+fn persist_path(path: &std::path::Path, bytes: &[u8], limit: u64) -> Option<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            if read_regular_file(path, limit)? != bytes {
+                return None;
+            }
         }
-    } else {
-        write_sync(&path, bytes)?
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => write_staged(path, bytes)?,
+        Err(_) => return None,
     }
     Some(())
+}
+fn persist_record(path: &std::path::Path, id: &[u8; 32], bytes: &[u8]) -> Option<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            let existing = read_regular_file(path, MAX_JOURNAL_BYTES as u64)?;
+            let (content_tag, _, content_used) = node(&existing)?;
+            let (evidence_tag, proof, evidence_used) = node(existing.get(content_used..)?)?;
+            if content_tag != 0x30
+                || evidence_tag != 0x33
+                || content_used.checked_add(evidence_used)? != existing.len()
+            {
+                return None;
+            }
+            let (existing_id, _, canonical) = reusable_bare(proof)?;
+            if &existing_id != id || canonical != existing {
+                return None;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => write_staged(path, bytes)?,
+        Err(_) => return None,
+    }
+    Some(())
+}
+fn persist_file(dir: &std::path::Path, id: &[u8; 32], bytes: &[u8]) -> Option<()> {
+    persist_path(&dir.join(head_hex(id)), bytes, MAX_PROOF_BYTES)
 }
 fn wrci_available(data: &[u8]) -> Option<(Vec<CorpusEntry>, HashMap<[u8; 32], [u8; 32]>)> {
     if data.len() < 11 || &data[..7] != b"WRCI\0\x01\x01" { return None; }
@@ -1804,15 +1983,22 @@ fn validate_candidate_store(
         let (claim_node, proof_bytes) = check_corpus_input(request)?;
         let claim = sha256(&[b"WRELA-CLAIM-ID-V1\0".as_slice(), claim_node.as_slice()].concat());
         let proof = sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof_bytes.as_slice()].concat());
+        let (_, claim_dependencies, _, _) = parse_content_node(&claim_node)?;
+        let required_objects: HashSet<_> = claim_dependencies
+            .iter()
+            .filter_map(|(kind, id)| (*kind == 2).then_some(*id))
+            .collect();
         let accepted = accepted_from(entries)?; let (available, certifications) = wrci_available(request)?;
         let mut additions = Vec::new();
         for item in available {
             if item.kind == 1 {
-                if !accepted.contains(&item.id) || fs::read(view.join("nodes").join(item.id.iter().map(|b|format!("{b:02x}")).collect::<String>())).ok()? != item.content { return None; }
+                if !accepted.contains(&item.id) || read_regular_file(&view.join("nodes").join(item.id.iter().map(|b|format!("{b:02x}")).collect::<String>()), MAX_PROOF_BYTES)? != item.content { return None; }
             } else {
                 let cert = certifications.get(&item.id)?;
                 if !accepted.contains(cert) { return None; }
-                additions.push((item.id, item.content));
+                if required_objects.contains(&item.id) {
+                    additions.push((item.id, item.content));
+                }
             }
         }
         return Some((claim, proof, claim_node, proof_bytes, additions, 0));
@@ -1828,11 +2014,11 @@ fn validate_candidate_store(
         if !accepted_ids.contains(&id) {
             return None;
         }
-        let content = fs::read(
-            view.join("nodes")
+        let content = read_regular_file(
+            &view.join("nodes")
                 .join(id.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-        )
-        .ok()?;
+            MAX_PROOF_BYTES,
+        )?;
         let (actual_kind, d, f, used) = parse_content_node(&content)?;
         if used != content.len() || actual_kind != kind {
             return None;
@@ -1861,7 +2047,7 @@ fn write_derived(
 ) -> Option<()> {
     for name in ["authorizations", "certifications", "indexes", "offsets", "tiles", "cache"] {
         fs::create_dir_all(view.join(name)).ok()?;
-        write_sync(
+        write_staged(
             &view.join(name).join("root"),
             store_checkpoint(entries.len() as u64, frontier).as_bytes(),
         )?;
@@ -1870,6 +2056,20 @@ fn write_derived(
         .iter()
         .map(|e| admission_leaf(&e.claim, &e.proof, &e.request))
         .collect();
+    let tree = if leaves.is_empty() {
+        None
+    } else {
+        Some(MerkleTree::build(&leaves)?)
+    };
+    if (tree.is_none() && !frontier.is_empty())
+        || tree
+            .as_ref()
+            .is_some_and(|candidate| candidate.hash != frontier_root(frontier))
+    {
+        return None;
+    }
+    let mut authorizations = HashMap::new();
+    let mut certifications = HashMap::new();
     let mut journal_offset = 15usize;
     for (index, entry) in entries.iter().enumerate() {
         let mut ids = vec![entry.claim];
@@ -1880,99 +2080,161 @@ fn write_derived(
             let (_, deps, _, _) = parse_content_node(&claim)?;
             ids.extend(deps.into_iter().map(|(_, id)| id));
         }
-        let proof = merkle_path(&leaves, index)?;
         for id in ids {
-            let mut text = format!(
-                "{} {} {} {} {} {}\n",
-                index,
-                journal_offset,
-                entry
-                    .claim
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>(),
-                entry
-                    .proof
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>(),
-                entry.request.len(),
-                sha256(&entry.request).iter().map(|b| format!("{b:02x}")).collect::<String>()
-            );
-            for (left, digest) in &proof {
-                text.push_str(if *left { "L " } else { "R " });
-                text.push_str(
-                    &digest
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>(),
-                );
-                text.push('\n');
-            }
-            let p = view
-                .join("indexes")
-                .join(id.iter().map(|b| format!("{b:02x}")).collect::<String>());
-            if p.exists() {
-                fs::remove_file(&p).ok()?
-            }
-            write_sync(&p, text.as_bytes())?;
-            let a = view.join("authorizations").join(id.iter().map(|b|format!("{b:02x}")).collect::<String>());
-            if a.exists() { fs::remove_file(&a).ok()?; }
-            write_sync(&a, format!("{} {} {}\n", index, head_hex(&entry.claim), head_hex(&entry.proof)).as_bytes())?;
+            authorizations.insert(id, (index, journal_offset));
         }
         if entry.request.starts_with(b"WRCI") {
             let (_, certs) = wrci_available(&entry.request)?;
-            for (object, claim) in certs { let p=view.join("certifications").join(head_hex(&object)); if p.exists(){fs::remove_file(&p).ok()?;} write_sync(&p, format!("{}\n",head_hex(&claim)).as_bytes())?; }
+            certifications.extend(certs);
         }
         journal_offset = journal_offset.checked_add(68 + entry.request.len())?;
     }
+    for (id, (index, offset)) in authorizations {
+        let entry = entries.get(index)?;
+        let mut text = format!(
+            "{} {} {} {} {} {}\n",
+            index,
+            offset,
+            head_hex(&entry.claim),
+            head_hex(&entry.proof),
+            entry.request.len(),
+            head_hex(&sha256(&entry.request))
+        );
+        for (left, digest) in tree.as_ref()?.path(index)? {
+            text.push_str(if left { "L " } else { "R " });
+            text.push_str(&head_hex(&digest));
+            text.push('\n');
+        }
+        write_staged(&view.join("indexes").join(head_hex(&id)), text.as_bytes())?;
+        write_staged(
+            &view.join("authorizations").join(head_hex(&id)),
+            format!("{} {} {}\n", index, head_hex(&entry.claim), head_hex(&entry.proof))
+                .as_bytes(),
+        )?;
+    }
+    for (object, claim) in certifications {
+        write_staged(
+            &view.join("certifications").join(head_hex(&object)),
+            format!("{}\n", head_hex(&claim)).as_bytes(),
+        )?;
+    }
     Some(())
 }
-fn subtree_root(leaves: &[[u8; 32]]) -> Option<[u8; 32]> {
-    if leaves.len() == 1 {
-        return Some(leaves[0]);
-    }
-    let k = 1usize << (usize::BITS - 1 - (leaves.len() - 1).leading_zeros());
-    let left = subtree_root(&leaves[..k])?;
-    let right = subtree_root(&leaves[k..])?;
-    Some(sha256(&[b"\x01".as_slice(), &left, &right].concat()))
+struct MerkleTree {
+    size: usize,
+    hash: [u8; 32],
+    left: Option<Box<MerkleTree>>,
+    right: Option<Box<MerkleTree>>,
 }
-fn merkle_path(leaves: &[[u8; 32]], index: usize) -> Option<Vec<(bool, [u8; 32])>> {
-    if index >= leaves.len() {
+impl MerkleTree {
+    fn build(leaves: &[[u8; 32]]) -> Option<Self> {
+        if leaves.len() == 1 {
+            return Some(Self {
+                size: 1,
+                hash: leaves[0],
+                left: None,
+                right: None,
+            });
+        }
+        if leaves.is_empty() {
+            return None;
+        }
+        let split = 1usize << (usize::BITS - 1 - (leaves.len() - 1).leading_zeros());
+        let left = Box::new(Self::build(&leaves[..split])?);
+        let right = Box::new(Self::build(&leaves[split..])?);
+        let hash = sha256(&[b"\x01".as_slice(), &left.hash, &right.hash].concat());
+        Some(Self {
+            size: leaves.len(),
+            hash,
+            left: Some(left),
+            right: Some(right),
+        })
+    }
+    fn path(&self, index: usize) -> Option<Vec<(bool, [u8; 32])>> {
+        if index >= self.size {
+            return None;
+        }
+        if self.size == 1 {
+            return Some(Vec::new());
+        }
+        let left = self.left.as_ref()?;
+        let right = self.right.as_ref()?;
+        if index < left.size {
+            let mut path = left.path(index)?;
+            path.push((false, right.hash));
+            Some(path)
+        } else {
+            let mut path = right.path(index - left.size)?;
+            path.push((true, left.hash));
+            Some(path)
+        }
+    }
+}
+fn merkle_path_sides(count: u64, index: u64) -> Option<Vec<bool>> {
+    if count == 0 || index >= count {
         return None;
     }
-    if leaves.len() == 1 {
+    if count == 1 {
         return Some(Vec::new());
     }
-    let k = 1usize << (usize::BITS - 1 - (leaves.len() - 1).leading_zeros());
-    if index < k {
-        let mut p = merkle_path(&leaves[..k], index)?;
-        p.push((false, subtree_root(&leaves[k..])?));
-        Some(p)
+    let split = 1u64 << (63 - (count - 1).leading_zeros());
+    if index < split {
+        let mut path = merkle_path_sides(split, index)?;
+        path.push(false);
+        Some(path)
     } else {
-        let mut p = merkle_path(&leaves[k..], index - k)?;
-        p.push((true, subtree_root(&leaves[..k])?));
-        Some(p)
+        let mut path = merkle_path_sides(count - split, index - split)?;
+        path.push(true);
+        Some(path)
     }
 }
-fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Option<()> {
+fn auth_dependency(
+    view: &std::path::Path,
+    id: &[u8; 32],
+    root: &[u8; 32],
+    count: u64,
+) -> Option<()> {
     let name = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let text = fs::read_to_string(view.join("indexes").join(name)).ok()?;
-    let mut lines = text.lines();
+    let text = String::from_utf8(read_regular_file(
+        &view.join("indexes").join(name),
+        MAX_INDEX_BYTES,
+    )?)
+    .ok()?;
+    let body = text.strip_suffix('\n')?;
+    if body.is_empty() || body.contains('\r') || body.split('\n').any(str::is_empty) {
+        return None;
+    }
+    let mut lines = body.split('\n');
     let head: Vec<_> = lines.next()?.split(' ').collect();
     if head.len() != 6 {
         return None;
     }
-    let offset: u64 = head[1].parse().ok()?;
+    let leaf_index = parse_canonical_u64_text(head[0])?;
+    let expected_sides = merkle_path_sides(count, leaf_index)?;
+    let offset = parse_canonical_u64_text(head[1])?;
     let claim = decode_hex_id(head[2])?;
     let proof = decode_hex_id(head[3])?;
-    let request_len: usize = head[4].parse().ok()?;
+    if head[2] != head_hex(&claim) || head[3] != head_hex(&proof) {
+        return None;
+    }
+    let request_len = usize::try_from(parse_canonical_u64_text(head[4])?).ok()?;
     let cached_request_hash = decode_hex_id(head[5])?;
-    use std::io::{Read, Seek, SeekFrom};
-    let mut journal = fs::File::open(view.join("journal")).ok()?;
-    journal.seek(SeekFrom::Start(offset)).ok()?;
-    let mut record = vec![0u8; 68usize.checked_add(request_len)?];
-    journal.read_exact(&mut record).ok()?;
+    if head[5] != head_hex(&cached_request_hash) {
+        return None;
+    }
+    let record_len = 68usize.checked_add(request_len)?;
+    if request_len > MAX_PROOF_BYTES as usize
+        || offset < 15
+        || offset.checked_add(record_len as u64)? > MAX_JOURNAL_BYTES as u64
+    {
+        return None;
+    }
+    let record = read_regular_range(
+        &view.join("journal"),
+        offset,
+        record_len,
+        MAX_JOURNAL_BYTES as u64,
+    )?;
     if record[..32] != claim || record[32..64] != proof
         || u32::from_be_bytes(record[64..68].try_into().ok()?) as usize != request_len
         || sha256(&record[68..]) != cached_request_hash
@@ -1980,12 +2242,15 @@ fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Op
         return None;
     }
     let mut digest = admission_leaf(&claim, &proof, &record[68..]);
-    for line in lines {
+    for (path_index, line) in lines.enumerate() {
         let p: Vec<_> = line.split(' ').collect();
         if p.len() != 2 {
             return None;
         }
         let sibling = decode_hex_id(p[1])?;
+        if p[1] != head_hex(&sibling) || expected_sides.get(path_index).copied()? != (p[0] == "L") {
+            return None;
+        }
         digest = if p[0] == "L" {
             sha256(&[b"\x01".as_slice(), &sibling, &digest].concat())
         } else if p[0] == "R" {
@@ -1994,17 +2259,20 @@ fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Op
             return None;
         };
     }
+    if expected_sides.len() != body.split('\n').count() - 1 {
+        return None;
+    }
     if &digest != root {
         return None;
     }
     if id == &claim {
         return Some(());
     }
-    let node = fs::read(
-        view.join("nodes")
+    let node = read_regular_file(
+        &view.join("nodes")
             .join(claim.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-    )
-    .ok()?;
+        MAX_PROOF_BYTES,
+    )?;
     if sha256(&[b"WRELA-CLAIM-ID-V1\0".as_slice(), node.as_slice()].concat()) != claim { return None; }
     if node.first() == Some(&0x30) {
         let (_, deps, _, _) = parse_content_node(&node)?;
@@ -2012,11 +2280,11 @@ fn auth_dependency(view: &std::path::Path, id: &[u8; 32], root: &[u8; 32]) -> Op
             return Some(());
         }
     }
-    let proof_bytes = fs::read(
-        view.join("proofs")
+    let proof_bytes = read_regular_file(
+        &view.join("proofs")
             .join(proof.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-    )
-    .ok()?;
+        MAX_PROOF_BYTES,
+    )?;
     if sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof_bytes.as_slice()].concat()) != proof { return None; }
     if proof_bytes.starts_with(b"WRPF") && reusable_bare(&proof_bytes)?.0 == *id {
         return Some(());
@@ -2029,7 +2297,11 @@ fn validate_candidate_warm(
     ordinal: u64,
     expected: &str,
 ) -> Option<([u8; 32], [u8; 32], usize)> {
-    let state = fs::read(view.join("state")).ok()?;
+    require_directory(view)?;
+    require_directory(&view.join("indexes"))?;
+    require_directory(&view.join("nodes"))?;
+    require_directory(&view.join("proofs"))?;
+    let state = read_regular_file(&view.join("state"), MAX_STATE_BYTES)?;
     let (count, frontier) = decode_corpus_state_bytes(&state)?;
     if count != ordinal {
         return None;
@@ -2038,7 +2310,13 @@ fn validate_candidate_warm(
     if cp != expected {
         return None;
     }
-    if fs::read_to_string(view.join("generation")).ok()? != format!("{}:{}\n", ordinal, cp) {
+    if String::from_utf8(read_regular_file(
+        &view.join("generation"),
+        MAX_GENERATION_BYTES,
+    )?)
+    .ok()?
+        != format!("{}:{}\n", ordinal, cp)
+    {
         return None;
     }
     if request.starts_with(b"WRPF") {
@@ -2056,12 +2334,12 @@ fn validate_candidate_warm(
     let mut indexes = HashMap::new();
     let mut accepted = HashSet::new();
     for (kind, id) in deps {
-        auth_dependency(view, &id, &root)?;
-        let content = fs::read(
-            view.join("nodes")
+        auth_dependency(view, &id, &root, count)?;
+        let content = read_regular_file(
+            &view.join("nodes")
                 .join(id.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-        )
-        .ok()?;
+            MAX_PROOF_BYTES,
+        )?;
         let (k, d, f, used) = parse_content_node(&content)?;
         let domain = if kind == 1 { b"WRELA-CLAIM-ID-V1".as_slice() } else { b"WRELA-FORMAL-OBJECT-ID-V1".as_slice() };
         if k != kind || used != content.len() || sha256(&[domain, b"\0", content.as_slice()].concat()) != id {
@@ -2091,7 +2369,8 @@ fn prepare_store(
     dest: &std::path::Path,
     ordinal: u64,
 ) -> Option<String> {
-    let (mut entries, count, mut frontier, cp) = validate_store(prior, ordinal - 1)?;
+    let prior_ordinal = ordinal.checked_sub(1)?;
+    let (mut entries, count, mut frontier, cp) = validate_store(prior, prior_ordinal)?;
     if cp != prior_cp {
         return None;
     }
@@ -2102,40 +2381,32 @@ fn prepare_store(
     if next != ordinal || store_checkpoint(next, &frontier) != next_cp {
         return None;
     }
-    copy_tree(prior, dest)?;
-    for name in ["authorizations", "certifications", "indexes", "offsets", "tiles", "cache"] {
-        let _ = fs::remove_dir_all(dest.join(name));
-    }
-    for name in ["journal", "state", "generation"] {
-        fs::remove_file(dest.join(name)).ok()?;
-    }
+    materialize_prior_store(prior, dest, &entries)?;
     persist_file(&dest.join("nodes"), &claim, &claim_node)?;
     persist_file(&dest.join("proofs"), &proof, &proof_bytes)?;
     for (id, content) in additions { persist_file(&dest.join("nodes"), &id, &content)?; }
-    write_sync(
-        &dest
-            .join("requests")
-            .join(proof.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+    persist_path(
+        &dest.join("requests").join(head_hex(&proof)),
         &request,
+        MAX_PROOF_BYTES,
     )?;
     if request.starts_with(b"WRPF") {
         let (id, content, record) = reusable_bare(&request)?;
         persist_file(&dest.join("nodes"), &id, &content)?;
-        let record_path = dest
-            .join("records")
-            .join(id.iter().map(|b| format!("{b:02x}")).collect::<String>());
-        if !record_path.exists() {
-            write_sync(&record_path, &record)?;
-        }
+        persist_record(
+            &dest.join("records").join(head_hex(&id)),
+            &id,
+            &record,
+        )?;
     }
     entries.push(JournalEntry {
         claim,
         proof,
         request,
     });
-    write_sync(&dest.join("journal"), &journal_bytes(&entries)?)?;
-    write_sync(&dest.join("state"), &encode_store_state(next, &frontier))?;
-    write_sync(
+    write_staged(&dest.join("journal"), &journal_bytes(&entries)?)?;
+    write_staged(&dest.join("state"), &encode_store_state(next, &frontier))?;
+    write_staged(
         &dest.join("generation"),
         format!("{}:{}\n", next, next_cp).as_bytes(),
     )?;
@@ -2169,10 +2440,10 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                     fs::create_dir(view.join(n)).ok()?
                 }
                 let frontier = Vec::new();
-                write_sync(&view.join("journal"), &journal_bytes(&[])?)?;
-                write_sync(&view.join("state"), &encode_store_state(0, &frontier))?;
+                write_staged(&view.join("journal"), &journal_bytes(&[])?)?;
+                write_staged(&view.join("state"), &encode_store_state(0, &frontier))?;
                 let cp = store_checkpoint(0, &frontier);
-                write_sync(&view.join("generation"), format!("0:{}\n", cp).as_bytes())?;
+                write_staged(&view.join("generation"), format!("0:{}\n", cp).as_bytes())?;
                 write_derived(view, &[], &frontier)?;
                 Some(cp + "\n")
             }
@@ -2209,7 +2480,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
             "--store-warm" if args.len() == 6 => {
                 let ordinal = parse_canonical_u64(&args[4])?;
                 let view = std::path::Path::new(&args[2]);
-                is_current_checker_view(view, "rust")?;
+                is_current_checker_view(view, "rust", ordinal, &args[5].to_string_lossy())?;
                 let request = read_all(std::path::Path::new(&args[3]), MAX_PROOF_BYTES + 1)?;
                 let (claim, proof, reads) = validate_candidate_warm(view, &request, ordinal, &args[5].to_string_lossy())?;
                 Some(format!("ACCEPT claim={} proof={} mode=warm dependency_reads={} proof_replays=0 corpus_nodes_loaded={}\n",claim.iter().map(|b|format!("{b:02x}")).collect::<String>(),proof.iter().map(|b|format!("{b:02x}")).collect::<String>(),reads,reads))
@@ -2237,10 +2508,15 @@ fn entries_ordinal(view: &std::path::Path) -> Option<u64> {
     Some(parse_journal(&read_journal_file(&view.join("journal"))?)?.len() as u64)
 }
 fn count_identities(view: &std::path::Path) -> Option<usize> {
-    Some(
-        fs::read_dir(view.join("nodes")).ok()?.count()
-            + fs::read_dir(view.join("proofs")).ok()?.count(),
-    )
+    let count = |path: &std::path::Path| -> Option<usize> {
+        let mut total = 0usize;
+        for entry in fs::read_dir(path).ok()? {
+            entry.ok()?;
+            total = total.checked_add(1)?;
+        }
+        Some(total)
+    };
+    count(&view.join("nodes"))?.checked_add(count(&view.join("proofs"))?)
 }
 fn reconstruct_store(
     source: &std::path::Path,
@@ -2249,6 +2525,9 @@ fn reconstruct_store(
     replay: bool,
     expected_checkpoint: &str,
 ) -> Option<String> {
+    require_directory(source)?;
+    require_directory(&source.join("nodes"))?;
+    require_directory(&source.join("proofs"))?;
     let source_entries = parse_journal(&read_journal_file(&source.join("journal"))?)?;
     if source_entries.len() as u64 != ordinal {
         return None;
@@ -2267,28 +2546,26 @@ fn reconstruct_store(
         if claim != expected.claim || proof != expected.proof {
             return None;
         }
-        if fs::read(source.join("nodes").join(head_hex(&claim))).ok()? != claim_node
-            || fs::read(source.join("proofs").join(head_hex(&proof))).ok()? != proof_bytes { return None; }
-        for (id, content) in &additions { if fs::read(source.join("nodes").join(head_hex(id))).ok()? != *content { return None; } }
+        if read_regular_file(&source.join("nodes").join(head_hex(&claim)), MAX_PROOF_BYTES)? != claim_node
+            || read_regular_file(&source.join("proofs").join(head_hex(&proof)), MAX_PROOF_BYTES)? != proof_bytes { return None; }
+        for (id, content) in &additions { if read_regular_file(&source.join("nodes").join(head_hex(id)), MAX_PROOF_BYTES)? != *content { return None; } }
         persist_file(&dest.join("nodes"), &claim, &claim_node)?;
         persist_file(&dest.join("proofs"), &proof, &proof_bytes)?;
         for (id, content) in additions { persist_file(&dest.join("nodes"), &id, &content)?; }
-        write_sync(
-            &dest
-                .join("requests")
-                .join(proof.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        persist_path(
+            &dest.join("requests").join(head_hex(&proof)),
             &expected.request,
+            MAX_PROOF_BYTES,
         )?;
         if expected.request.starts_with(b"WRPF") {
             let (id, content, record) = reusable_bare(&expected.request)?;
-            if fs::read(source.join("nodes").join(head_hex(&id))).ok()? != content { return None; }
+            if read_regular_file(&source.join("nodes").join(head_hex(&id)), MAX_PROOF_BYTES)? != content { return None; }
             persist_file(&dest.join("nodes"), &id, &content)?;
-            let p = dest
-                .join("records")
-                .join(id.iter().map(|b| format!("{b:02x}")).collect::<String>());
-            if !p.exists() {
-                write_sync(&p, &record)?
-            }
+            persist_record(
+                &dest.join("records").join(head_hex(&id)),
+                &id,
+                &record,
+            )?;
         }
         count = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof, &expected.request))?;
         entries.push(expected);
@@ -2296,9 +2573,9 @@ fn reconstruct_store(
     }
     let cp = store_checkpoint(count, &frontier);
     if cp != expected_checkpoint { return None; }
-    write_sync(&dest.join("journal"), &journal_bytes(&entries)?)?;
-    write_sync(&dest.join("state"), &encode_store_state(count, &frontier))?;
-    write_sync(
+    write_staged(&dest.join("journal"), &journal_bytes(&entries)?)?;
+    write_staged(&dest.join("state"), &encode_store_state(count, &frontier))?;
+    write_staged(
         &dest.join("generation"),
         format!("{}:{}\n", count, cp).as_bytes(),
     )?;

@@ -96,67 +96,88 @@ class Tape:
 
 def empty_unique_foundation_proof(characterization):
     """A direct FOL/equality/ZF proof that the empty set exists uniquely."""
-    t = Tape(); goal = exact_unique(characterization)
-    ext = all_(all_(imp(all_(iff(node(2, var(0)+var(2)), node(2, var(0)+var(1)))), eq(var(1), var(0)))))
-    empty = exists(characterization)
-    h = imp(goal, FALSE); base = [empty, ext, h]
-    ex = characterization
-    ng = all_(imp(conj(ex, all_(imp(ex, eq(var(0), var(1))))), FALSE))
+    tape = Tape(); goal = exact_unique(characterization)
+    extensionality = all_(all_(imp(all_(iff(node(2, var(0)+var(2)), node(2, var(0)+var(1)))), eq(var(1), var(0)))))
+    empty_exists = exists(characterization)
+    goal_implies_false = imp(goal, FALSE)
+    foundation_context = [empty_exists, extensionality, goal_implies_false]
+    empty_at_x = characterization
+    no_witness = all_(imp(conj(empty_at_x, all_(imp(empty_at_x, eq(var(0), var(1))))), FALSE))
     # Under the witness x.
-    cx = base + [ex]; cn = cx + [ng]
+    witness_context = foundation_context + [empty_at_x]
+    no_witness_context = witness_context + [no_witness]
     # Prove uniqueness under y.
-    ex_y = lift_formula(ex, 1); cy = [lift_formula(f, 1) for f in cn] + [ex]
-    ex_z = lift_formula(ex_y, 1); ey_z = lift_formula(ex, 1); cz = [lift_formula(f, 1) for f in cy]
-    ax = node(2, var(0) + var(2)); ay = node(2, var(0) + var(1))
-    not_ax = neg(ax); not_ay = neg(ay)
-    # ax -> ay
-    cza = cz + [ax]
-    p_ex = t.assume(3, cza, 3); p_not_ax = t.forall_elim(p_ex, 3, cza, not_ax, var(0))
-    p_ax = t.assume(3, cza, len(cza)-1); p_false = t.elim(p_not_ax, p_ax, 3, cza, FALSE)
-    p_ay = t.add(5, 3, cza, ay, u32(p_false)); p_ax_ay = t.intro(p_ay, 3, cz, ax, ay)
-    # ay -> ax
-    czy = cz + [ay]
-    p_ey = t.assume(3, czy, 5); p_not_ay = t.forall_elim(p_ey, 3, czy, not_ay, var(0))
-    p_ay_a = t.assume(3, czy, len(czy)-1); p_false2 = t.elim(p_not_ay, p_ay_a, 3, czy, FALSE)
-    p_ax2 = t.add(5, 3, czy, ax, u32(p_false2)); p_ay_ax = t.intro(p_ax2, 3, cz, ay, ax)
+    other_empty_context = [lift_formula(formula, 1) for formula in no_witness_context] + [empty_at_x]
+    element_context = [lift_formula(formula, 1) for formula in other_empty_context]
+    element_in_x = node(2, var(0) + var(2)); element_in_y = node(2, var(0) + var(1))
+    not_element_in_x = neg(element_in_x); not_element_in_y = neg(element_in_y)
+    # element_in_x -> element_in_y
+    assume_element_in_x_context = element_context + [element_in_x]
+    empty_x = tape.assume(3, assume_element_in_x_context, 3)
+    not_in_x = tape.forall_elim(empty_x, 3, assume_element_in_x_context, not_element_in_x, var(0))
+    in_x = tape.assume(3, assume_element_in_x_context, len(assume_element_in_x_context)-1)
+    contradiction_from_x = tape.elim(not_in_x, in_x, 3, assume_element_in_x_context, FALSE)
+    in_y_from_false = tape.add(5, 3, assume_element_in_x_context, element_in_y, u32(contradiction_from_x))
+    x_membership_implies_y = tape.intro(in_y_from_false, 3, element_context, element_in_x, element_in_y)
+    # element_in_y -> element_in_x
+    assume_element_in_y_context = element_context + [element_in_y]
+    empty_y = tape.assume(3, assume_element_in_y_context, 5)
+    not_in_y = tape.forall_elim(empty_y, 3, assume_element_in_y_context, not_element_in_y, var(0))
+    in_y = tape.assume(3, assume_element_in_y_context, len(assume_element_in_y_context)-1)
+    contradiction_from_y = tape.elim(not_in_y, in_y, 3, assume_element_in_y_context, FALSE)
+    in_x_from_false = tape.add(5, 3, assume_element_in_y_context, element_in_x, u32(contradiction_from_y))
+    y_membership_implies_x = tape.intro(in_x_from_false, 3, element_context, element_in_y, element_in_x)
     # conjunction of the implications
-    left = imp(ax, ay); right = imp(ay, ax); k = imp(left, neg(right)); czk = cz + [k]
-    p_left_w = t.weaken_end(p_ax_ay, 3, cz, left, k); p_right_w = t.weaken_end(p_ay_ax, 3, cz, right, k)
-    p_k = t.assume(3, czk, len(czk)-1); p_nr = t.elim(p_k, p_left_w, 3, czk, neg(right))
-    p_f3 = t.elim(p_nr, p_right_w, 3, czk, FALSE); equiv = iff(ax, ay)
-    p_equiv = t.intro(p_f3, 3, cz, k, FALSE)
-    p_all_equiv = t.forall_intro(p_equiv, 2, cy, equiv)
+    forward = imp(element_in_x, element_in_y); reverse = imp(element_in_y, element_in_x)
+    equivalence_denial = imp(forward, neg(reverse)); denial_context = element_context + [equivalence_denial]
+    forward_weakened = tape.weaken_end(x_membership_implies_y, 3, element_context, forward, equivalence_denial)
+    reverse_weakened = tape.weaken_end(y_membership_implies_x, 3, element_context, reverse, equivalence_denial)
+    denial_assumption = tape.assume(3, denial_context, len(denial_context)-1)
+    reverse_denial = tape.elim(denial_assumption, forward_weakened, 3, denial_context, neg(reverse))
+    equivalence_contradiction = tape.elim(reverse_denial, reverse_weakened, 3, denial_context, FALSE)
+    membership_equivalence = iff(element_in_x, element_in_y)
+    equivalence_proof = tape.intro(equivalence_contradiction, 3, element_context, equivalence_denial, FALSE)
+    all_elements_equivalent = tape.forall_intro(equivalence_proof, 2, other_empty_context, membership_equivalence)
     # extensionality gives x=y, symmetry gives y=x
-    p_ext = t.assume(2, cy, 1)
+    extensionality_assumption = tape.assume(2, other_empty_context, 1)
     after_x = all_(imp(all_(iff(node(2, var(0)+var(3)), node(2, var(0)+var(1)))), eq(var(2), var(0))))
-    p_ext_x = t.forall_elim(p_ext, 2, cy, after_x, var(1))
-    ext_xy = imp(all_(iff(ax, ay)), eq(var(1), var(0)))
-    p_ext_xy = t.forall_elim(p_ext_x, 2, cy, ext_xy, var(0))
-    p_xy = t.elim(p_ext_xy, p_all_equiv, 2, cy, eq(var(1), var(0)))
-    p_yx = t.add(12, 2, cy, eq(var(0), var(1)), u32(p_xy))
-    p_ey_yx = t.intro(p_yx, 2, [lift_formula(f, 1) for f in cn], ex, eq(var(0), var(1)))
-    unique = all_(imp(ex, eq(var(0), var(1))))
-    p_unique = t.forall_intro(p_ey_yx, 1, cn, imp(ex, eq(var(0), var(1))))
+    extensionality_at_x = tape.forall_elim(extensionality_assumption, 2, other_empty_context, after_x, var(1))
+    extensionality_at_xy_formula = imp(all_(iff(element_in_x, element_in_y)), eq(var(1), var(0)))
+    extensionality_at_xy = tape.forall_elim(extensionality_at_x, 2, other_empty_context, extensionality_at_xy_formula, var(0))
+    x_equals_y = tape.elim(extensionality_at_xy, all_elements_equivalent, 2, other_empty_context, eq(var(1), var(0)))
+    y_equals_x = tape.add(12, 2, other_empty_context, eq(var(0), var(1)), u32(x_equals_y))
+    empty_y_implies_equality = tape.intro(y_equals_x, 2, [lift_formula(formula, 1) for formula in no_witness_context], empty_at_x, eq(var(0), var(1)))
+    unique_witness = all_(imp(empty_at_x, eq(var(0), var(1))))
+    uniqueness_proof = tape.forall_intro(empty_y_implies_equality, 1, no_witness_context, imp(empty_at_x, eq(var(0), var(1))))
     # Build P(x) and uniqueness, contradict the assumed no-witness formula.
-    k2 = imp(ex, neg(unique)); cnk = cn + [k2]
-    p_ex0 = t.assume(1, cn, 3); p_exw = t.weaken_end(p_ex0, 1, cn, ex, k2)
-    p_uw = t.weaken_end(p_unique, 1, cn, unique, k2); p_k2 = t.assume(1, cnk, len(cnk)-1)
-    p_nu = t.elim(p_k2, p_exw, 1, cnk, neg(unique)); p_f4 = t.elim(p_nu, p_uw, 1, cnk, FALSE)
-    combined = conj(ex, unique); p_combined = t.intro(p_f4, 1, cn, k2, FALSE)
-    p_ng = t.assume(1, cn, 4); p_not_combined = t.forall_elim(p_ng, 1, cn, neg(combined), var(0))
-    p_f5 = t.elim(p_not_combined, p_combined, 1, cn, FALSE)
-    p_goal = t.intro(p_f5, 1, cx, ng, FALSE)
-    p_h = t.assume(1, cx, 2); p_f6 = t.elim(p_h, p_goal, 1, cx, FALSE)
-    p_ex_false = t.intro(p_f6, 1, base, ex, FALSE)
-    p_all_ex_false = t.forall_intro(p_ex_false, 0, base, imp(ex, FALSE))
-    p_empty = t.assume(0, base, 0); p_f7 = t.elim(p_empty, p_all_ex_false, 0, base, FALSE)
-    p_double_neg = t.intro(p_f7, 0, [empty, ext], h, FALSE)
-    p_goal2 = t.add(8, 0, [empty, ext], goal, u32(p_double_neg))
-    p_ext_goal = t.intro(p_goal2, 0, [empty], ext, goal)
-    p_theorem = t.intro(p_ext_goal, 0, [], empty, imp(ext, goal))
-    p_empty_ax = t.add(16, 0, [], empty); p_after_empty = t.elim(p_theorem, p_empty_ax, 0, [], imp(ext, goal))
-    p_ext_ax = t.add(15, 0, [], ext); t.elim(p_after_empty, p_ext_ax, 0, [], goal)
-    return bare_proof(goal, t.steps)
+    conjunction_denial = imp(empty_at_x, neg(unique_witness)); conjunction_context = no_witness_context + [conjunction_denial]
+    empty_x_assumption = tape.assume(1, no_witness_context, 3)
+    empty_x_weakened = tape.weaken_end(empty_x_assumption, 1, no_witness_context, empty_at_x, conjunction_denial)
+    uniqueness_weakened = tape.weaken_end(uniqueness_proof, 1, no_witness_context, unique_witness, conjunction_denial)
+    conjunction_denial_assumption = tape.assume(1, conjunction_context, len(conjunction_context)-1)
+    uniqueness_denial = tape.elim(conjunction_denial_assumption, empty_x_weakened, 1, conjunction_context, neg(unique_witness))
+    conjunction_contradiction = tape.elim(uniqueness_denial, uniqueness_weakened, 1, conjunction_context, FALSE)
+    witness_and_unique = conj(empty_at_x, unique_witness)
+    witness_and_unique_proof = tape.intro(conjunction_contradiction, 1, no_witness_context, conjunction_denial, FALSE)
+    no_witness_assumption = tape.assume(1, no_witness_context, 4)
+    witness_denial = tape.forall_elim(no_witness_assumption, 1, no_witness_context, neg(witness_and_unique), var(0))
+    witness_contradiction = tape.elim(witness_denial, witness_and_unique_proof, 1, no_witness_context, FALSE)
+    goal_from_witness = tape.intro(witness_contradiction, 1, witness_context, no_witness, FALSE)
+    negated_goal_assumption = tape.assume(1, witness_context, 2)
+    false_from_witness = tape.elim(negated_goal_assumption, goal_from_witness, 1, witness_context, FALSE)
+    empty_x_implies_false = tape.intro(false_from_witness, 1, foundation_context, empty_at_x, FALSE)
+    every_empty_candidate_false = tape.forall_intro(empty_x_implies_false, 0, foundation_context, imp(empty_at_x, FALSE))
+    empty_exists_assumption = tape.assume(0, foundation_context, 0)
+    foundation_contradiction = tape.elim(empty_exists_assumption, every_empty_candidate_false, 0, foundation_context, FALSE)
+    double_negated_goal = tape.intro(foundation_contradiction, 0, [empty_exists, extensionality], goal_implies_false, FALSE)
+    goal_under_foundation = tape.add(8, 0, [empty_exists, extensionality], goal, u32(double_negated_goal))
+    extensionality_implies_goal = tape.intro(goal_under_foundation, 0, [empty_exists], extensionality, goal)
+    foundation_implies_goal = tape.intro(extensionality_implies_goal, 0, [], empty_exists, imp(extensionality, goal))
+    empty_set_axiom = tape.add(16, 0, [], empty_exists)
+    goal_from_extensionality = tape.elim(foundation_implies_goal, empty_set_axiom, 0, [], imp(extensionality, goal))
+    extensionality_axiom = tape.add(15, 0, [], extensionality)
+    tape.elim(goal_from_extensionality, extensionality_axiom, 0, [], goal)
+    return bare_proof(goal, tape.steps)
 
 
 def corpus(entries, certifications, names, candidate):
@@ -171,6 +192,10 @@ def corpus(entries, certifications, names, candidate):
         encoded = name.encode("utf-8")
         payload += u32(len(encoded)) + encoded + bytes([kind]) + target
     payload += candidate
+    return b"WRCI\0\x01\x01" + u32(len(payload)) + payload
+
+
+def corpus_envelope(payload):
     return b"WRCI\0\x01\x01" + u32(len(payload)) + payload
 
 
@@ -260,10 +285,16 @@ negative = {
     "dependency-cycle": corpus([(cycle_a_id, cycle_a, node(0x34)), (cycle_b_id, cycle_b, node(0x34))], [], [], reuse),
 }
 
-# Count fields reject before count-derived allocation, even when the payload is tiny.
-for label, count in [("dependency-count-overflow", 0xffffffff), ("dependency-count-limit", 4097)]:
-    malformed = node(0x30, u32(count))
-    negative[label] = corpus([(bytes.fromhex("dd" * 32), malformed, node(0x34))], [], [], reuse)
+# Each count family exercises both its maximum and minimum-remaining-byte guard.
+malformed_identity = bytes.fromhex("dd" * 32)
+negative["count-guard-dependency-over-limit"] = corpus(
+    [(malformed_identity, node(0x30, u32(4097)), node(0x34))], [], [], reuse)
+negative["count-guard-dependency-items-truncated"] = corpus(
+    [(malformed_identity, node(0x30, u32(1)), node(0x34))], [], [], reuse)
+negative["count-guard-available-over-limit"] = corpus_envelope(u32(4097))
+negative["count-guard-available-items-truncated"] = corpus_envelope(u32(1))
+negative["count-guard-certification-over-limit"] = corpus_envelope(u32(0) + u32(4097))
+negative["count-guard-certification-items-truncated"] = corpus_envelope(u32(0) + u32(1))
 
 # Judgment-prefix budgets are checked before formula/context construction.
 large_closed = base_formula

@@ -103,16 +103,23 @@ printf '%s\n' 'conformance: Replacement requires z=y and rejects z=x'
 printf '%s\n' 'conformance: nested schema binders reject naive capture'
 printf '%s\n' 'conformance: structurally valid axiom-set manifest changes reject'
 
+count_guard_cases=0
 while IFS="	" read -r disposition label vector expected; do
   case "$disposition" in
     accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
     reject)
       assert_rejects "$rust_checker" "$vector" "$label"
       assert_rejects "$go_checker" "$vector" "$label"
+      case "$label" in count-guard-*) count_guard_cases=$((count_guard_cases + 1)) ;; esac
       ;;
     *) printf 'unknown reuse vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
   esac
 done < "$reuse_vector_dir/manifest.tsv"
+
+if [ "$count_guard_cases" -ne 6 ]; then
+  printf 'expected six corpus count-guard regressions, found %s\n' "$count_guard_cases" >&2
+  exit 1
+fi
 
 printf '%s\n' 'conformance: accepted Claims are reusable by canonical dependency identity'
 printf '%s\n' 'conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim'

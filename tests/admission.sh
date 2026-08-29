@@ -41,7 +41,7 @@ assert_stale_root_rejects "$go_checker"
 printf '%s\n' 'conformance: each Required Checker validates the exact prior Corpus Root'
 
 double="$repo/tests/admission-checker-double.py"
-for mode in reject crash malformed identity-mismatch root-mismatch timeout mutate-candidate state-sabotage raw80 raw81; do
+for mode in reject crash malformed identity-mismatch root-mismatch timeout mutate-candidate state-sabotage sibling-sabotage raw80 raw81; do
   link="$build_dir/$mode"
   ln -s "$double" "$link"
 done
@@ -55,7 +55,7 @@ assert_preserved() {
   cp "$state" "$before"
   status=0
   result=$(WRELA_DOUBLE_REAL="$rust_checker" WRELA_RUST_CHECKER="$first" WRELA_GO_CHECKER="$second" \
-    WRELA_CHECKER_TIMEOUT=0.5 "$repo/corpus-admit" admit "$state" "$candidate") || status=$?
+    WRELA_CHECKER_TIMEOUT=0.5 "$repo/corpus-admit" admit "$state" "$candidate" 2>&1) || status=$?
   if [ "$status" -eq 0 ] || ! printf '%s\n' "$result" | grep -q "^$expected_kind"; then
     printf '%s was not reported honestly: status=%s result=%s\n' "$label" "$status" "$result" >&2
     exit 1
@@ -76,6 +76,7 @@ assert_preserved identity-mismatch "$rust_checker" "$build_dir/identity-mismatch
 assert_preserved root-mismatch "$rust_checker" "$build_dir/root-mismatch" 'CHECKER DIVERGENCE'
 assert_preserved reverse-authority "$build_dir/root-mismatch" "$go_checker" 'CHECKER DIVERGENCE'
 assert_preserved state-snapshot-sabotage "$build_dir/state-sabotage" "$go_checker" 'CHECKER DIVERGENCE'
+assert_preserved sibling-snapshot-sabotage "$build_dir/sibling-sabotage" "$go_checker" 'CHECKER DIVERGENCE'
 invalid_candidate="$build_dir/invalid-admission.proof"
 xxd -r -p "$repo/testdata/reject-invalid-proof.hex" >"$invalid_candidate"
 saved_candidate=$candidate
@@ -84,6 +85,7 @@ assert_preserved actual-checker-rejection "$rust_checker" "$go_checker" FAILURE
 candidate=$saved_candidate
 printf '%s\n' 'conformance: rejection, crash, timeout, malformed output, and disagreement preserve prior state byte-for-byte'
 printf '%s\n' 'conformance: controlled divergence never selects either Required Checker as authoritative'
+printf '%s\n' 'conformance: each Checker uses a cleaned unpredictable snapshot location with controlled tamper failure'
 
 snapshot_state="$build_dir/candidate-snapshot.state"
 "$repo/corpus-admit" init "$snapshot_state"
@@ -176,6 +178,35 @@ if [ "$symlink_status" -eq 0 ] || [ "$hardlink_status" -eq 0 ] || ! cmp -s "$bui
   printf '%s\n' 'concurrent aliased Certified Corpus State was admitted or mutated' >&2; exit 1
 fi
 printf '%s\n' 'conformance: symlink and hard-link state aliases reject without mutating live state'
+
+mkdir -p "$build_dir/canonical-parent/inner"
+parent_state="$build_dir/canonical-parent/inner/state"
+"$repo/corpus-admit" init "$parent_state"
+ln -s "$build_dir/canonical-parent/inner" "$build_dir/parent-link"
+parent_alias="$build_dir/parent-link/../inner/state"
+canonical_status=0
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+  "$repo/corpus-admit" admit "$parent_state" "$candidate" >"$build_dir/canonical-parent.out" 2>&1 &
+canonical_pid=$!
+alias_status=0
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+  "$repo/corpus-admit" admit "$parent_alias" "$alternate" >"$build_dir/canonical-alias.out" 2>&1 &
+alias_pid=$!
+wait "$canonical_pid" || canonical_status=$?
+wait "$alias_pid" || alias_status=$?
+parent_root=$("$repo/corpus-admit" checkpoint "$parent_state")
+if [ "$canonical_status" -ne 0 ] || [ "$alias_status" -ne 0 ]; then
+  printf 'symlink-parent/.. alias did not share canonical serialization: canonical=%s alias=%s\n' "$canonical_status" "$alias_status" >&2; exit 1
+fi
+case "$parent_root" in
+  sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87|sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6) ;;
+  *) printf 'symlink-parent/.. alias lost an update: %s\n' "$parent_root" >&2; exit 1;;
+esac
+if ! grep -q 'proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282' "$build_dir/canonical-parent.out" || \
+   ! grep -q 'proof=f2e0eab969b5b7465d54c4d353caef276fa3f4196ec178676f2f1152279368d5' "$build_dir/canonical-alias.out"; then
+  printf '%s\n' 'canonical alias concurrency did not retain both candidate identities' >&2; exit 1
+fi
+printf '%s\n' 'conformance: symlink-parent and dot-dot state aliases cannot bypass canonical locking'
 
 frontier_state="$build_dir/frontier.state"
 "$repo/corpus-admit" init "$frontier_state"

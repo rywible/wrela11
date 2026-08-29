@@ -296,7 +296,10 @@ Corpus Root checkpoint renders as
 `sha256:<leaf-count-in-canonical-decimal>:<lowercase-root-hex>`. The algorithm
 tag, leaf count, and root are all mandatory; none may be inferred or omitted.
 
-The frontier is the compact RFC 9162 append state, not the Acceptance Journal.
+The `WRCS` frontier is compact Corpus Admission proposal state, not the durable
+Acceptance Journal or persistent Certified Corpus State. Issue #7 adds journal
+entry persistence and replay; this contract slice retains only what independent
+Checkers need to propose the next checkpoint.
 It contains one perfect-subtree root for each set bit in `leaf_count`, ordered
 by strictly increasing bit position; `frontier_count` MUST equal the population
 count of `leaf_count`. Folding from low to high combines each older, larger
@@ -332,22 +335,28 @@ plus LF and exits zero. Rejection retains the ordinary `REJECT` response.
 Under one state lock, the coordinator reads and validates each live input
 exactly once, then invokes the Rust and Go Required Checkers as separate
 processes using separate coordinator-owned, private, read-only snapshots with
-identical candidate bytes, prior state bytes, and prior Corpus Root. A Checker
-never receives a live candidate or live state path. Snapshot identity, mode,
-link count, and bytes are checked after each invocation; tampering rejects.
+identical candidate bytes, prior state bytes, and prior Corpus Root. Each
+Checker's snapshots are created just in time inside a fresh unpredictable
+private directory, checked, and removed before the next Checker's directory is
+created. A Checker never receives a live candidate or live state path and cannot
+predict or disrupt the other Checker's snapshot location. Snapshot creation,
+inspection, and cleanup failures are controlled admission failures; snapshot
+identity, mode, link count, and bytes are checked after each invocation, and
+tampering rejects without exposing a traceback or changing live state.
 Checker standard output is captured and compared as exact bytes before any
 ASCII decoding or protocol parsing, so distinct invalid byte strings diverge.
 
-Certified Corpus State is one unaliased regular file. The coordinator uses a
-non-symlink, unaliased regular lock object for its canonical absolute path and
-rejects a state path that is a symbolic link, has multiple hard links, is not a
-regular file, or changes identity while being opened. Concurrent admissions
-therefore share one lock and replacement target rather than racing through
-aliases.
+The live proposal state is one unaliased regular file. The coordinator resolves
+the complete existing parent chain and canonical target exactly once, then uses
+that resolved target consistently for its non-symlink, unaliased regular lock,
+read, identity checks, and atomic replacement. Paths through symlinked ancestors
+or `..` therefore share one serialization target. A final-component symbolic
+link, multiple hard links, a non-regular file, or identity change while opening
+rejects. Concurrent admissions cannot race through path aliases.
 
 The coordinator may atomically replace the prior state only when both processes
-exit zero and
-their complete canonical responses agree byte-for-byte, and only after the
+exit zero and their complete canonical responses agree byte-for-byte, and only
+after the
 agreed count and root are confirmed against the exact state bytes it will
 write. Live prior-state identity and bytes MUST be rechecked before the atomic
 replacement. A rejection by both is failure. Any disagreement in exit

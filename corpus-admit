@@ -101,7 +101,16 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("init", "checkpoint"):
         if len(sys.argv) != 4 or sys.argv[1] != "admit":
             fail("usage: corpus-admit (init|checkpoint) STATE | admit STATE CANDIDATE")
-    command, state = sys.argv[1:3]
+    command, supplied_state = sys.argv[1:3]
+    try:
+        if command == "init":
+            if os.path.lexists(supplied_state):
+                fail("FAILURE: Certified Corpus State already exists")
+        elif stat.S_ISLNK(os.lstat(supplied_state).st_mode):
+            fail("FAILURE: Certified Corpus State path must not be a symbolic link")
+        state = os.path.realpath(supplied_state)
+    except OSError as error:
+        fail(f"FAILURE: cannot resolve Certified Corpus State: {error}")
     try:
         lock_path = os.path.abspath(state) + ".lock"
         lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -114,8 +123,6 @@ def main():
     except OSError as error:
         fail(f"FAILURE: cannot lock Certified Corpus State: {error}")
     if command == "init":
-        if os.path.lexists(state):
-            fail("FAILURE: Certified Corpus State already exists")
         atomic_write(state, encode(0, {}))
         return
     try:
@@ -154,38 +161,44 @@ def main():
     checkers = [os.environ.get("WRELA_RUST_CHECKER", "wrela-check-rust"),
                 os.environ.get("WRELA_GO_CHECKER", "wrela-check-go")]
     results = []
-    with tempfile.TemporaryDirectory(prefix=".wrela-admission-", dir=os.path.dirname(os.path.abspath(state))) as snapshots:
-        for index, checker in enumerate(checkers):
-            candidate_snapshot = os.path.join(snapshots, f"candidate-{index}")
-            state_snapshot = os.path.join(snapshots, f"state-{index}")
-            for path, data in ((candidate_snapshot, candidate_bytes), (state_snapshot, original)):
-                with open(path, "xb") as stream:
-                    stream.write(data)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.chmod(path, 0o400)
-            candidate_info = os.lstat(candidate_snapshot)
-            state_info = os.lstat(state_snapshot)
-            try:
-                result = subprocess.run([checker, "--propose", candidate_snapshot, state_snapshot, prior],
-                                        capture_output=True, timeout=timeout)
-                outcome = ("response", result.returncode, result.stdout)
-            except subprocess.TimeoutExpired:
-                outcome = ("timeout", None, b"")
-            except OSError:
-                outcome = ("crash", None, b"")
-            try:
-                current_candidate = os.lstat(candidate_snapshot)
-                current_state = os.lstat(state_snapshot)
-                intact = ((current_candidate.st_dev, current_candidate.st_ino, current_candidate.st_mode, current_candidate.st_nlink) ==
-                          (candidate_info.st_dev, candidate_info.st_ino, candidate_info.st_mode, candidate_info.st_nlink) and
-                          (current_state.st_dev, current_state.st_ino, current_state.st_mode, current_state.st_nlink) ==
-                          (state_info.st_dev, state_info.st_ino, state_info.st_mode, state_info.st_nlink) and
-                          open(candidate_snapshot, "rb").read() == candidate_bytes and
-                          open(state_snapshot, "rb").read() == original)
-            except OSError:
-                intact = False
-            results.append((*outcome, intact))
+    for checker in checkers:
+        try:
+            with tempfile.TemporaryDirectory(prefix=".wrela-checker-", dir=os.path.dirname(state)) as snapshots:
+                candidate_snapshot = os.path.join(snapshots, "candidate")
+                state_snapshot = os.path.join(snapshots, "state")
+                for path, data in ((candidate_snapshot, candidate_bytes), (state_snapshot, original)):
+                    with open(path, "xb") as stream:
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.chmod(path, 0o400)
+                candidate_info = os.lstat(candidate_snapshot)
+                state_info = os.lstat(state_snapshot)
+                try:
+                    result = subprocess.run([checker, "--propose", candidate_snapshot, state_snapshot, prior],
+                                            capture_output=True, timeout=timeout)
+                    outcome = ("response", result.returncode, result.stdout)
+                except subprocess.TimeoutExpired:
+                    outcome = ("timeout", None, b"")
+                except OSError:
+                    outcome = ("crash", None, b"")
+                try:
+                    current_candidate = os.lstat(candidate_snapshot)
+                    current_state = os.lstat(state_snapshot)
+                    intact = ((current_candidate.st_dev, current_candidate.st_ino, current_candidate.st_mode, current_candidate.st_nlink) ==
+                              (candidate_info.st_dev, candidate_info.st_ino, candidate_info.st_mode, candidate_info.st_nlink) and
+                              (current_state.st_dev, current_state.st_ino, current_state.st_mode, current_state.st_nlink) ==
+                              (state_info.st_dev, state_info.st_ino, state_info.st_mode, state_info.st_nlink) and
+                              open(candidate_snapshot, "rb").read() == candidate_bytes and
+                              open(state_snapshot, "rb").read() == original)
+                except OSError:
+                    intact = False
+                results.append((*outcome, intact))
+        except (OSError, ValueError) as error:
+            results.append(("snapshot-failure", None, str(error).encode("utf-8", "replace"), False))
+            break
+    while len(results) < len(checkers):
+        results.append(("not-invoked", None, b"", True))
     if results[0] != results[1]:
         fail(f"CHECKER DIVERGENCE: rust={results[0]} go={results[1]}", 2)
     kind, status, output, intact = results[0]

@@ -20,6 +20,13 @@ if mode == "state-sabotage":
     with open(sys.argv[3], "wb"):
         pass
     raise SystemExit(17)
+if mode == "sibling-sabotage":
+    directory = os.path.dirname(sys.argv[2])
+    for name in ("candidate-1", "state-1"):
+        path = os.path.join(directory, name)
+        with open(path, "wb") as stream:
+            stream.write(b"sabotage")
+    raise SystemExit(17)
 if mode in ("raw80", "raw81"):
     sys.stdout.buffer.write(b"PROPOSE " + bytes([0x80 if mode == "raw80" else 0x81]) + b"\n")
     raise SystemExit(0)

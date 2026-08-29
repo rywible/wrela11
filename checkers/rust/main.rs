@@ -1,4 +1,6 @@
-use std::{env, fs, process};
+use std::{env, fs, io::Read, process};
+
+const MAX_PROOF_BYTES: u64 = 1 << 20;
 
 fn reject() -> ! {
     println!("REJECT");
@@ -90,11 +92,11 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
                     return None;
                 }
                 let term = &body[4..];
-                let mut j = vec![3, 0, 0, 0, (term.len() * 2) as u8];
-                j.extend_from_slice(term);
-                j.extend_from_slice(term);
+                let mut encoded_judgment = vec![3, 0, 0, 0, (term.len() * 2) as u8];
+                encoded_judgment.extend_from_slice(term);
+                encoded_judgment.extend_from_slice(term);
                 steps.push(Step {
-                    judgment: j,
+                    judgment: encoded_judgment,
                     depth: 1,
                     rule: 1,
                 });
@@ -111,10 +113,10 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
                 if prior.rule != 1 || prior.depth != 1 {
                     return None;
                 }
-                let mut j = vec![6, 0, 0, 0, prior.judgment.len() as u8];
-                j.extend_from_slice(&prior.judgment);
+                let mut encoded_judgment = vec![6, 0, 0, 0, prior.judgment.len() as u8];
+                encoded_judgment.extend_from_slice(&prior.judgment);
                 steps.push(Step {
-                    judgment: j,
+                    judgment: encoded_judgment,
                     depth: 0,
                     rule: 2,
                 });
@@ -214,17 +216,23 @@ fn identity(domain: &[u8], content: &[u8]) -> String {
 }
 
 fn main() {
-    let args: Vec<_> = env::args().collect();
-    if args.len() != 2 {
+    let mut args = env::args_os();
+    args.next();
+    let Some(proof_path) = args.next() else {
+        reject();
+    };
+    if args.next().is_some() {
         reject();
     }
-    if fs::metadata(&args[1])
-        .map(|metadata| metadata.len() > 1 << 20)
-        .unwrap_or(true)
-    {
+    let proof = fs::File::open(proof_path).unwrap_or_else(|_| reject());
+    let mut bytes = Vec::new();
+    proof
+        .take(MAX_PROOF_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|_| reject());
+    if bytes.len() as u64 > MAX_PROOF_BYTES {
         reject();
     }
-    let bytes = fs::read(&args[1]).unwrap_or_else(|_| reject());
     let claim = check_proof(&bytes).unwrap_or_else(|| reject());
     println!(
         "ACCEPT claim={} proof={}",

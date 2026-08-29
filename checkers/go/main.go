@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 )
+
+const maxProofBytes = 1 << 20
 
 func reject() {
 	fmt.Println("REJECT")
@@ -89,9 +92,9 @@ func checkProof(data []byte) ([]byte, bool) {
 			if len(body) < 4 || binary.BigEndian.Uint32(body[:4]) != 1 || !term(body[4:], 1) {
 				return nil, false
 			}
-			j := append([]byte{3, 0, 0, 0, byte(2 * len(body[4:]))}, body[4:]...)
-			j = append(j, body[4:]...)
-			steps = append(steps, checkedStep{j, 1, 1})
+			encodedJudgment := append([]byte{3, 0, 0, 0, byte(2 * len(body[4:]))}, body[4:]...)
+			encodedJudgment = append(encodedJudgment, body[4:]...)
+			steps = append(steps, checkedStep{encodedJudgment, 1, 1})
 		case 2:
 			if len(body) != 4 {
 				return nil, false
@@ -101,11 +104,11 @@ func checkProof(data []byte) ([]byte, bool) {
 				return nil, false
 			}
 			prior := steps[p].judgment
-			j := make([]byte, 5, 5+len(prior))
-			j[0] = 6
-			binary.BigEndian.PutUint32(j[1:], uint32(len(prior)))
-			j = append(j, prior...)
-			steps = append(steps, checkedStep{j, 0, 2})
+			encodedJudgment := make([]byte, 5, 5+len(prior))
+			encodedJudgment[0] = 6
+			binary.BigEndian.PutUint32(encodedJudgment[1:], uint32(len(prior)))
+			encodedJudgment = append(encodedJudgment, prior...)
+			steps = append(steps, checkedStep{encodedJudgment, 0, 2})
 		default:
 			return nil, false
 		}
@@ -128,12 +131,13 @@ func main() {
 	if len(os.Args) != 2 {
 		reject()
 	}
-	info, err := os.Stat(os.Args[1])
-	if err != nil || info.Size() > 1<<20 {
+	proof, err := os.Open(os.Args[1])
+	if err != nil {
 		reject()
 	}
-	b, err := os.ReadFile(os.Args[1])
-	if err != nil {
+	defer proof.Close()
+	b, err := io.ReadAll(io.LimitReader(proof, maxProofBytes+1))
+	if err != nil || len(b) > maxProofBytes {
 		reject()
 	}
 	claim, ok := checkProof(b)

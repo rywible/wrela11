@@ -3,28 +3,41 @@ set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$1
+rust_checker=${WRELA_RUST_CHECKER:-"$build_dir/wrela-check-rust"}
+go_checker=${WRELA_GO_CHECKER:-"$build_dir/wrela-check-go"}
 fixture="$build_dir/golden.proof"
 xxd -r -p "$repo/testdata/golden.hex" > "$fixture"
 
 expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=789e7db9105fe574cae59db77c226693668fc6784f4ceb89ab86e3f3c36ae978'
 
-rust_output=$($build_dir/wrela-check-rust "$fixture")
-go_output=$($build_dir/wrela-check-go "$fixture")
+assert_acceptance_agreement() {
+  proof=$1
+  expected_result=$2
+  label=$3
+  rust_status=0
+  rust_output=$("$rust_checker" "$proof") || rust_status=$?
+  go_status=0
+  go_output=$("$go_checker" "$proof") || go_status=$?
+  if [ "$rust_status" -ne "$go_status" ] || [ "$rust_output" != "$go_output" ]; then
+    printf 'checker divergence for %s: rust={status=%s result=%s} go={status=%s result=%s}\n' \
+      "$label" "$rust_status" "$rust_output" "$go_status" "$go_output" >&2
+    exit 1
+  fi
+  if [ "$rust_status" -ne 0 ] || [ "$rust_output" != "$expected_result" ]; then
+    printf 'both checkers returned an unexpected result for %s: status=%s result=%s\n' \
+      "$label" "$rust_status" "$rust_output" >&2
+    exit 1
+  fi
+}
 
-[ "$rust_output" = "$expected" ]
-[ "$go_output" = "$expected" ]
-[ "$rust_output" = "$go_output" ]
+assert_acceptance_agreement "$fixture" "$expected" 'canonical Proof'
 
 printf '%s\n' 'conformance: canonical Proof accepted identically'
 
 alternate="$build_dir/alternate.proof"
 xxd -r -p "$repo/testdata/alternate-proof.hex" > "$alternate"
 alternate_expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=a3d89dc8c662e895a3a1a52fad4bbc8c7a4072aebdbece7fc77e3b0210356253'
-rust_alternate=$($build_dir/wrela-check-rust "$alternate")
-go_alternate=$($build_dir/wrela-check-go "$alternate")
-[ "$rust_alternate" = "$alternate_expected" ]
-[ "$go_alternate" = "$alternate_expected" ]
-[ "$rust_alternate" = "$go_alternate" ]
+assert_acceptance_agreement "$alternate" "$alternate_expected" 'distinct Proof'
 
 printf '%s\n' 'conformance: distinct Proof retains Claim identity'
 
@@ -47,8 +60,87 @@ assert_rejects() {
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"
   xxd -r -p "$repo/testdata/reject-$vector.hex" > "$rejected"
-  assert_rejects "$build_dir/wrela-check-rust" "$rejected" "$vector"
-  assert_rejects "$build_dir/wrela-check-go" "$rejected" "$vector"
+  assert_rejects "$rust_checker" "$rejected" "$vector"
+  assert_rejects "$go_checker" "$rejected" "$vector"
 done
 
 printf '%s\n' 'conformance: hostile Proof bytes rejected identically'
+
+oversized="$build_dir/oversized.proof"
+dd if=/dev/zero of="$oversized" bs=1048577 count=1 2>/dev/null
+assert_rejects "$rust_checker" "$oversized" 'oversized regular input'
+assert_rejects "$go_checker" "$oversized" 'oversized regular input'
+
+assert_stream_rejected_boundedly() {
+  checker=$1
+  label=$2
+  fifo="$build_dir/$label.fifo"
+  writer_status="$build_dir/$label.writer-status"
+  mkfifo "$fifo"
+  (
+    set +e
+    dd if=/dev/zero bs=1048576 count=4 >"$fifo" 2>/dev/null
+    printf '%s\n' "$?" >"$writer_status"
+  ) &
+  writer_pid=$!
+  assert_rejects "$checker" "$fifo" 'oversized streaming input'
+  wait "$writer_pid"
+  rm -f "$fifo"
+  status=$(cat "$writer_status")
+  if [ "$status" -eq 0 ]; then
+    printf '%s consumed the complete oversized stream\n' "$checker" >&2
+    exit 1
+  fi
+}
+
+assert_stream_rejected_boundedly "$rust_checker" rust
+assert_stream_rejected_boundedly "$go_checker" go
+
+printf '%s\n' 'conformance: oversized regular and streaming inputs rejected boundedly'
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *)
+    assert_non_utf8_path_rejects() {
+      checker=$1
+      python3 - "$checker" "$build_dir" <<'PY'
+import os
+import subprocess
+import sys
+
+checker = os.fsencode(sys.argv[1])
+directory = os.fsencode(sys.argv[2])
+proof = directory + b"/non-utf8-\xff.proof"
+result = subprocess.run([checker, proof], capture_output=True)
+if result.returncode == 0 or result.stdout != b"REJECT\n":
+    sys.stderr.write(
+        f"{sys.argv[1]} did not reject a non-UTF-8 path cleanly: "
+        f"status={result.returncode} stdout={result.stdout!r}\n"
+    )
+    raise SystemExit(1)
+PY
+    }
+    assert_non_utf8_path_rejects "$rust_checker"
+    assert_non_utf8_path_rejects "$go_checker"
+    printf '%s\n' 'conformance: non-UTF-8 proof path rejects through the process protocol'
+    ;;
+esac
+
+if [ "${WRELA_SKIP_DIVERGENCE_REGRESSION:-0}" -ne 1 ]; then
+  divergence_output="$build_dir/divergence-output"
+  if WRELA_GO_CHECKER="$repo/tests/divergent-checker.sh" \
+     WRELA_SKIP_DIVERGENCE_REGRESSION=1 \
+     "$0" "$build_dir" >"$divergence_output" 2>&1; then
+    printf '%s\n' 'conformance accepted divergent checker identities' >&2
+    exit 1
+  fi
+  divergence=$(cat "$divergence_output")
+  case "$divergence" in
+    *'checker divergence'*'rust='*'go='*) ;;
+    *)
+      printf 'conformance hid checker disagreement: %s\n' "$divergence" >&2
+      exit 1
+      ;;
+  esac
+  printf '%s\n' 'conformance: checker divergence names both results'
+fi

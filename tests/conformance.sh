@@ -97,6 +97,9 @@ done < "$foundation_vector_dir/manifest.tsv"
 
 printf '%s\n' 'conformance: exact ZF axioms and schema instances agree'
 printf '%s\n' 'conformance: Foundation Root manifest is immutable and identical'
+printf '%s\n' 'conformance: Replacement requires z=y and rejects z=x'
+printf '%s\n' 'conformance: nested schema binders reject naive capture'
+printf '%s\n' 'conformance: structurally valid axiom-set manifest changes reject'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

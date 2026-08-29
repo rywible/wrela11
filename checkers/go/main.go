@@ -99,7 +99,7 @@ func encodeFormula(f *formula) []byte {
 	return encodeNode(byte(f.kind), p)
 }
 func foundationManifest() []byte {
-	p := []byte{0, 1, 6, 1, 2, 3, 4, 5, 6, 14}
+	p := []byte{0, 1, 1, 1, 5, 2, 3, 4, 5, 6, 14}
 	for i := byte(1); i <= 14; i++ {
 		p = append(p, i)
 	}
@@ -194,7 +194,7 @@ func replacementInstance(t *formula, parameters uint32) (*formula, bool) {
 	if !ok {
 		return nil, false
 	}
-	unique := all(imp(xz, eq(0, 2)))
+	unique := all(imp(xz, eq(0, 1)))
 	functional := all(imp(mem(0, 1), exists(conj(xy, unique))))
 	imagePhi, ok := instantiate(t, imageSlots, 0)
 	if !ok {

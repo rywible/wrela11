@@ -123,7 +123,7 @@ fn encode_formula(f: &Formula) -> Vec<u8> {
 }
 
 fn foundation_manifest() -> Vec<u8> {
-    let mut p = vec![0, 1, 6, 1, 2, 3, 4, 5, 6, 14];
+    let mut p = vec![0, 1, 1, 1, 5, 2, 3, 4, 5, 6, 14];
     p.extend(1u8..=14);
     let axioms = zf_axioms();
     p.push(axioms.len() as u8);
@@ -184,7 +184,7 @@ fn replacement_instance(template: &Formula, parameters: u32) -> Option<Formula> 
     image_slots.extend((0..parameters).map(|i| i + 4));
     let phi_xy = instantiate(template, &xy, 0)?;
     let phi_xz = instantiate(template, &xz, 0)?;
-    let unique = all(imp(phi_xz, eq(0, 2)));
+    let unique = all(imp(phi_xz, eq(0, 1)));
     let functional = all(imp(mem(0, 1), exists(conj(phi_xy, unique))));
     let image = exists(conj(mem(0, 3), instantiate(template, &image_slots, 0)?));
     let result = exists(all(iff(mem(0, 1), image)));

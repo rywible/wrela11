@@ -166,6 +166,10 @@ trailing arguments, and merely axiom-like labels REJECT.
 `parameter_count` MUST be at most 32; this is checked before allocating its
 slot map.
 
+In the uniqueness universal, `z` is de Bruijn index zero and `y` is index one,
+so its equality node is exactly `equal(var(0),var(1))`. Index two is `x`;
+`equal(var(0),var(2))` would assert `z = x` and MUST REJECT.
+
 This inventory is complete for version 1. Bad premise kinds or indices, a
 different declared conclusion, undeclared context changes, out-of-scope terms,
 incorrect lifts, and capture-producing substitutions REJECT.
@@ -208,7 +212,8 @@ payload is:
 
 ```text
 contract_version:u16 = 0001
-formula_tag_count:u8 = 06 || formula_tags: 01..06
+term_tag_count:u8 = 01 || term_tags: 01
+formula_tag_count:u8 = 05 || formula_tags: 02..06
 logical_equality_rule_count:u8 = 0e || rule_tags: 01..0e
 non_schema_axiom_count:u8 = 07
   || (axiom_rule_tag:u8 || canonical_axiom_formula) * 7
@@ -222,12 +227,35 @@ Root is lowercase hexadecimal:
 
 ```text
 SHA256(ASCII("WRELA-FOUNDATION-ROOT-V1") || 00 || complete_manifest)
-= bfc869bf1c4feec791c29f1133965df9a3f675ace1d507a28a345d44003c32df
+= 522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e
 ```
 
 Adding, removing, reordering, or altering any entry therefore REJECTS under
 this contract. A future accepted manifest necessarily belongs to another
 contract and has a distinct root.
+
+## Foundation worked identities
+
+These fixed values are independently reviewed contract examples, not values a
+conformance generator may update from its own constructors:
+
+| Leaf/schema | Claim identity | Proof identity |
+| --- | --- | --- |
+| Extensionality | `471eb554678a7beefefc316e0f87f0b81dd30e887033fd0ddbc76a9247307ecc` | `a71d626e6a092272d2258296b561a5fd69baa0de7813910d2dd9a3c7fd9a7f5a` |
+| Empty Set | `bac4fc5e027099568f1c51d8893921bb3566682836bdf96a1a041e4f0695ec2b` | `96f6849111ff7dc7aa0a0592dc6d94d279b4d5ff5e7840d85567df8bd307a828` |
+| Pairing | `6d067a4ab19c2e2e8e9bcfaf55aee88f6dcb852539a6ac791180198ab2220f9a` | `7457f3d55621429a2a5823b94795cd0c8943f576c9dadda9f14e909c7918d8d2` |
+| Union | `8f02b7b168fe52dac9ad6dcaf38fa0b966b3be1dee63b2e96ad6bfc83bf779e1` | `4435c56a5998926ca90d3de7c9fd46d17d59db118718133847f5d3c76e7ee395` |
+| Power Set | `d786f6337001881e673a710d26c4638ec010dca6708c04c3e126b02eb8fd67c8` | `4ad2329407541487c07e015adbfce64ecbfedace4bde3f89b22f9d50b44da394` |
+| Infinity | `87989027544dbdd5dc0cf5fb0c8ba4967d8f1db2af5a097302dc26a11e3613c0` | `2c7f7d9d6e8360911a9830d8262bc9754103d7565d91513971946486cca071ef` |
+| Foundation | `0e92a084f19eede03907a51e319314251ce6779090c2b42e267be307e7295465` | `c4fad9f15e49a670e38bea4d771386625b9c90634d56282ff24a8953907226f6` |
+| Separation, `x in p` | `31a12113c2b890abeb9e4eb60776f3674d71b3a84d1f3414f4795632fd94e89d` | `1e1c86bcb597c15bed3cb745da5553714193a8e4f300eb8fdf93e4f5c13eaf0c` |
+| Replacement, `y = x` | `5d89d6300ebfa1a9b7e327a407dc559a59c3137f89b1f2b4b4194b21f59d3af0` | `1165e4b5fe19c688fdb161bd7d2909fc4133973f642c76fc177f9d318e44b93d` |
+
+The Replacement row's authoritative uninterrupted canonical bytes are the
+literal `testdata/f0-03-replacement-z-equals-y.hex` fixture. Its template is
+`equal(var(0),var(1))`; the generated functionality consequent contains
+`equal(var(0),var(1))` for `z = y`. The paired conformance regression changes
+only that consequent to `equal(var(0),var(2))` (`z = x`) and REJECTS.
 
 ## Content identities
 

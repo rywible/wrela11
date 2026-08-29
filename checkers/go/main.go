@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"unicode/utf8"
 )
@@ -1382,50 +1383,77 @@ func identity(domain string, content []byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-type admissionEntry struct{ claim, proof [32]byte }
+type frontierEntry struct {
+	level byte
+	hash  [32]byte
+}
 
-func admissionLeaf(entry admissionEntry) [32]byte {
-	b := append([]byte("WRELA-CORPUS-ADMISSION-V1\x00"), entry.claim[:]...)
-	b = append(b, entry.proof[:]...)
+func admissionLeaf(claim, proof [32]byte) [32]byte {
+	b := append([]byte("WRELA-CORPUS-ADMISSION-V1\x00"), claim[:]...)
+	b = append(b, proof[:]...)
 	return sha256.Sum256(append([]byte{0}, b...))
 }
 
-func merkleRoot(nodes [][32]byte) [32]byte {
-	if len(nodes) == 0 {
+func frontierRoot(frontier []frontierEntry) [32]byte {
+	if len(frontier) == 0 {
 		return sha256.Sum256(nil)
 	}
-	if len(nodes) == 1 {
-		return nodes[0]
+	root := frontier[0].hash
+	for _, entry := range frontier[1:] {
+		b := append([]byte{1}, entry.hash[:]...)
+		b = append(b, root[:]...)
+		root = sha256.Sum256(b)
 	}
-	split := 1
-	for split<<1 < len(nodes) {
-		split <<= 1
-	}
-	left, right := merkleRoot(nodes[:split]), merkleRoot(nodes[split:])
-	b := append([]byte{1}, left[:]...)
-	b = append(b, right[:]...)
-	return sha256.Sum256(b)
+	return root
 }
 
-func readCorpusState(path, expected string) ([]admissionEntry, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) < 52 || !bytes.Equal(b[:7], []byte{'W', 'R', 'C', 'S', 0, 1, 1}) || int(binary.BigEndian.Uint32(b[7:11])) != len(b)-11 || b[11] != 1 {
-		return nil, false
+func readCorpusState(path, expected string) (uint64, []frontierEntry, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, nil, false
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, 2166))
+	if err != nil || len(b) < 53 || len(b) > 2165 || !bytes.Equal(b[:7], []byte{'W', 'R', 'C', 'S', 0, 1, 1}) || int(binary.BigEndian.Uint32(b[7:11])) != len(b)-11 || b[11] != 1 {
+		return 0, nil, false
 	}
 	count := binary.BigEndian.Uint64(b[12:20])
-	if count > uint64((len(b)-52)/64) || len(b) != 52+int(count)*64 {
-		return nil, false
+	frontierCount := int(b[52])
+	if frontierCount != bits.OnesCount64(count) || len(b) != 53+frontierCount*33 {
+		return 0, nil, false
 	}
-	entries := make([]admissionEntry, count)
-	nodes := make([][32]byte, count)
-	for i := range entries {
-		copy(entries[i].claim[:], b[52+i*64:84+i*64])
-		copy(entries[i].proof[:], b[84+i*64:116+i*64])
-		nodes[i] = admissionLeaf(entries[i])
+	frontier := make([]frontierEntry, frontierCount)
+	offset := 53
+	for i := range frontier {
+		frontier[i].level = b[offset]
+		copy(frontier[i].hash[:], b[offset+1:offset+33])
+		offset += 33
+		if frontier[i].level >= 64 || count&(uint64(1)<<frontier[i].level) == 0 || (i > 0 && frontier[i-1].level >= frontier[i].level) {
+			return 0, nil, false
+		}
 	}
-	root := merkleRoot(nodes)
+	root := frontierRoot(frontier)
 	checkpoint := fmt.Sprintf("sha256:%d:%x", count, root)
-	return entries, bytes.Equal(root[:], b[20:52]) && checkpoint == expected
+	return count, frontier, bytes.Equal(root[:], b[20:52]) && checkpoint == expected
+}
+
+func appendFrontier(count uint64, frontier []frontierEntry, carry [32]byte) (uint64, []frontierEntry, bool) {
+	if count == ^uint64(0) {
+		return 0, nil, false
+	}
+	level := byte(0)
+	for count&(uint64(1)<<level) != 0 {
+		if len(frontier) == 0 || frontier[0].level != level {
+			return 0, nil, false
+		}
+		b := append([]byte{1}, frontier[0].hash[:]...)
+		b = append(b, carry[:]...)
+		carry = sha256.Sum256(b)
+		frontier = frontier[1:]
+		level++
+	}
+	frontier = append([]frontierEntry{{level: level, hash: carry}}, frontier...)
+	return count + 1, frontier, true
 }
 
 func candidateIDs(b []byte) (string, string, bool) {
@@ -1454,7 +1482,7 @@ func main() {
 		if err != nil || len(b) > maxProofBytes {
 			reject()
 		}
-		entries, ok := readCorpusState(os.Args[3], os.Args[4])
+		count, frontier, ok := readCorpusState(os.Args[3], os.Args[4])
 		if !ok {
 			reject()
 		}
@@ -1462,18 +1490,17 @@ func main() {
 		if !ok {
 			reject()
 		}
-		var entry admissionEntry
+		var claimID, proofID [32]byte
 		cb, _ := hex.DecodeString(claim)
 		pb, _ := hex.DecodeString(proof)
-		copy(entry.claim[:], cb)
-		copy(entry.proof[:], pb)
-		entries = append(entries, entry)
-		nodes := make([][32]byte, len(entries))
-		for i := range entries {
-			nodes[i] = admissionLeaf(entries[i])
+		copy(claimID[:], cb)
+		copy(proofID[:], pb)
+		nextCount, frontier, ok := appendFrontier(count, frontier, admissionLeaf(claimID, proofID))
+		if !ok {
+			reject()
 		}
-		root := merkleRoot(nodes)
-		fmt.Printf("PROPOSE claim=%s proof=%s checkpoint=sha256:%d:%x\n", claim, proof, len(entries), root)
+		root := frontierRoot(frontier)
+		fmt.Printf("PROPOSE claim=%s proof=%s checkpoint=sha256:%d:%x\n", claim, proof, nextCount, root)
 		return
 	}
 	if len(os.Args) != 2 {

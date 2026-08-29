@@ -8,6 +8,8 @@ go_checker=$3
 state="$build_dir/corpus.state"
 candidate="$build_dir/admission-golden.proof"
 xxd -r -p "$repo/testdata/golden.hex" >"$candidate"
+alternate="$build_dir/admission-alternate.proof"
+xxd -r -p "$repo/testdata/alternate-proof.hex" >"$alternate"
 
 "$repo/corpus-admit" init "$state"
 genesis='sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -39,7 +41,7 @@ assert_stale_root_rejects "$go_checker"
 printf '%s\n' 'conformance: each Required Checker validates the exact prior Corpus Root'
 
 double="$repo/tests/admission-checker-double.py"
-for mode in reject crash malformed identity-mismatch root-mismatch timeout; do
+for mode in reject crash malformed identity-mismatch root-mismatch timeout mutate-candidate state-sabotage raw80 raw81; do
   link="$build_dir/$mode"
   ln -s "$double" "$link"
 done
@@ -73,6 +75,7 @@ assert_preserved timeout "$rust_checker" "$build_dir/timeout" 'CHECKER DIVERGENC
 assert_preserved identity-mismatch "$rust_checker" "$build_dir/identity-mismatch" 'CHECKER DIVERGENCE'
 assert_preserved root-mismatch "$rust_checker" "$build_dir/root-mismatch" 'CHECKER DIVERGENCE'
 assert_preserved reverse-authority "$build_dir/root-mismatch" "$go_checker" 'CHECKER DIVERGENCE'
+assert_preserved state-snapshot-sabotage "$build_dir/state-sabotage" "$go_checker" 'CHECKER DIVERGENCE'
 invalid_candidate="$build_dir/invalid-admission.proof"
 xxd -r -p "$repo/testdata/reject-invalid-proof.hex" >"$invalid_candidate"
 saved_candidate=$candidate
@@ -82,12 +85,31 @@ candidate=$saved_candidate
 printf '%s\n' 'conformance: rejection, crash, timeout, malformed output, and disagreement preserve prior state byte-for-byte'
 printf '%s\n' 'conformance: controlled divergence never selects either Required Checker as authoritative'
 
+snapshot_state="$build_dir/candidate-snapshot.state"
+"$repo/corpus-admit" init "$snapshot_state"
+snapshot_output=$(WRELA_DOUBLE_REAL="$rust_checker" WRELA_LIVE_CANDIDATE="$candidate" \
+  WRELA_ALTERNATE_CANDIDATE="$alternate" WRELA_RUST_CHECKER="$build_dir/mutate-candidate" \
+  WRELA_GO_CHECKER="$go_checker" "$repo/corpus-admit" admit "$snapshot_state" "$candidate")
+case "$snapshot_output" in *'proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282'*) ;; *)
+  printf 'candidate A-B-A mutation crossed the snapshot boundary: %s\n' "$snapshot_output" >&2; exit 1;;
+esac
+printf '%s\n' 'conformance: coordinator-owned snapshots prevent candidate A-B-A substitution'
+
+raw_status=0
+raw_result=$(WRELA_RUST_CHECKER="$build_dir/raw80" WRELA_GO_CHECKER="$build_dir/raw81" \
+  "$repo/corpus-admit" admit "$snapshot_state" "$candidate") || raw_status=$?
+if [ "$raw_status" -ne 2 ] || ! printf '%s\n' "$raw_result" | grep -q '^CHECKER DIVERGENCE'; then
+  printf 'distinct invalid raw Checker bytes were not divergence: %s\n' "$raw_result" >&2; exit 1
+fi
+printf '%s\n' 'conformance: raw Checker output bytes are compared before canonical ASCII parsing'
+
 # Each process must receive the same candidate path and exact prior checkpoint.
 ln -s "$double" "$build_dir/rust-spy"
 ln -s "$double" "$build_dir/go-spy"
 spy_state="$build_dir/spy.state"
 "$repo/corpus-admit" init "$spy_state"
 WRELA_DOUBLE_REAL="$rust_checker" WRELA_SPY_LOG="$build_dir/spy.log" \
+  WRELA_LIVE_CANDIDATE="$candidate" WRELA_LIVE_STATE="$spy_state" \
   WRELA_RUST_CHECKER="$build_dir/rust-spy" WRELA_GO_CHECKER="$build_dir/go-spy" \
   "$repo/corpus-admit" admit "$spy_state" "$candidate" >/dev/null
 if [ "$(wc -l <"$build_dir/spy.log" | tr -d ' ')" -ne 2 ] || \
@@ -97,8 +119,6 @@ if [ "$(wc -l <"$build_dir/spy.log" | tr -d ' ')" -ne 2 ] || \
 fi
 printf '%s\n' 'conformance: separate Required Checker processes receive the exact same candidate and prior Corpus Root'
 
-alternate="$build_dir/admission-alternate.proof"
-xxd -r -p "$repo/testdata/alternate-proof.hex" >"$alternate"
 concurrent_state="$build_dir/concurrent.state"
 "$repo/corpus-admit" init "$concurrent_state"
 WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
@@ -109,9 +129,15 @@ WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
 second_pid=$!
 wait "$first_pid"
 wait "$second_pid"
-case "$("$repo/corpus-admit" checkpoint "$concurrent_state")" in sha256:2:*) ;; *)
-  printf '%s\n' 'concurrent Corpus Admissions lost an accepted journal entry' >&2; exit 1;;
+concurrent_root=$("$repo/corpus-admit" checkpoint "$concurrent_state")
+case "$concurrent_root" in
+  sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87|sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6) ;;
+  *) printf 'concurrent Corpus Admissions lost, duplicated, or swapped content: %s\n' "$concurrent_root" >&2; exit 1;;
 esac
+if ! grep -q 'proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282' "$build_dir/concurrent-one.out" || \
+   ! grep -q 'proof=f2e0eab969b5b7465d54c4d353caef276fa3f4196ec178676f2f1152279368d5' "$build_dir/concurrent-two.out"; then
+  printf '%s\n' 'concurrent admission outputs did not retain both candidate identities' >&2; exit 1
+fi
 printf '%s\n' 'conformance: concurrent Corpus Admissions serialize without a partial or lost commit'
 
 state_ab="$build_dir/history-ab.state"
@@ -132,3 +158,49 @@ if [ "$root_ab" != 'sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f6
   exit 1
 fi
 printf '%s\n' 'conformance: content identities are order-independent while Corpus Roots commit to ordered history'
+
+alias_target="$build_dir/alias-target.state"
+"$repo/corpus-admit" init "$alias_target"
+cp "$alias_target" "$build_dir/alias.before"
+ln -s "$alias_target" "$build_dir/symlink.state"
+ln "$alias_target" "$build_dir/hardlink.state"
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+  "$repo/corpus-admit" admit "$build_dir/symlink.state" "$candidate" >/dev/null 2>&1 &
+symlink_pid=$!
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+  "$repo/corpus-admit" admit "$build_dir/hardlink.state" "$candidate" >/dev/null 2>&1 &
+hardlink_pid=$!
+symlink_status=0; wait "$symlink_pid" || symlink_status=$?
+hardlink_status=0; wait "$hardlink_pid" || hardlink_status=$?
+if [ "$symlink_status" -eq 0 ] || [ "$hardlink_status" -eq 0 ] || ! cmp -s "$build_dir/alias.before" "$alias_target"; then
+  printf '%s\n' 'concurrent aliased Certified Corpus State was admitted or mutated' >&2; exit 1
+fi
+printf '%s\n' 'conformance: symlink and hard-link state aliases reject without mutating live state'
+
+frontier_state="$build_dir/frontier.state"
+"$repo/corpus-admit" init "$frontier_state"
+while IFS="	" read -r expected_size expected_checkpoint; do
+  actual_size=$(wc -c <"$frontier_state" | tr -d ' ')
+  actual_checkpoint=$("$repo/corpus-admit" checkpoint "$frontier_state")
+  if [ "$actual_size" -ne "$expected_size" ] || [ "$actual_checkpoint" != "$expected_checkpoint" ]; then
+    printf 'compact frontier vector mismatch: expected=%s/%s actual=%s/%s\n' "$expected_size" "$expected_checkpoint" "$actual_size" "$actual_checkpoint" >&2; exit 1
+  fi
+  [ "$(printf '%s' "$expected_checkpoint" | cut -d: -f2)" = 8 ] && break
+  WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+    "$repo/corpus-admit" admit "$frontier_state" "$candidate" >/dev/null
+done <"$repo/testdata/f0-05-frontier.tsv"
+printf '%s\n' 'conformance: canonical state stores only the logarithmic RFC 9162 compact frontier'
+
+large_state="$build_dir/large-frontier.state"
+python3 "$repo/tests/generate-f0-05-large-frontier.py" "$large_state"
+if [ "$(wc -c <"$large_state" | tr -d ' ')" -ne 2132 ] || \
+   [ "$("$repo/corpus-admit" checkpoint "$large_state")" != 'sha256:9223372036854775807:adbb778a1026ca556873d9d9277c0deed01427c6482960face7f6289ad4407b2' ]; then
+  printf '%s\n' 'large compact-frontier worked vector rejected' >&2; exit 1
+fi
+WRELA_RUST_CHECKER="$rust_checker" WRELA_GO_CHECKER="$go_checker" \
+  "$repo/corpus-admit" admit "$large_state" "$candidate" >/dev/null
+if [ "$(wc -c <"$large_state" | tr -d ' ')" -ne 86 ] || \
+   [ "$("$repo/corpus-admit" checkpoint "$large_state")" != 'sha256:9223372036854775808:a34fdcd2fac4de9c16466f370f8fa2bb3d6c872921dea548f75bf8981287fe5f' ]; then
+  printf '%s\n' 'large-history append did work proportional to prior leaves' >&2; exit 1
+fi
+printf '%s\n' 'conformance: large-history admission reads and updates only O(log leaf-count) frontier state'

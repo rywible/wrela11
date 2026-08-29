@@ -1315,43 +1315,42 @@ fn identity(domain: &[u8], content: &[u8]) -> String {
     sha256(&input).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[derive(Clone)]
-struct AdmissionEntry {
-    claim: [u8; 32],
-    proof: [u8; 32],
-}
-
-fn admission_leaf(entry: &AdmissionEntry) -> [u8; 32] {
+fn admission_leaf(claim: &[u8; 32], proof: &[u8; 32]) -> [u8; 32] {
     let mut data = b"WRELA-CORPUS-ADMISSION-V1\0".to_vec();
-    data.extend_from_slice(&entry.claim);
-    data.extend_from_slice(&entry.proof);
+    data.extend_from_slice(claim);
+    data.extend_from_slice(proof);
     let mut input = vec![0];
     input.extend(data);
     sha256(&input)
 }
 
-fn merkle_root(nodes: &[[u8; 32]]) -> [u8; 32] {
-    if nodes.is_empty() {
+fn frontier_root(frontier: &[(u8, [u8; 32])]) -> [u8; 32] {
+    if frontier.is_empty() {
         return sha256(&[]);
     }
-    if nodes.len() == 1 {
-        return nodes[0];
+    let mut root: Option<[u8; 32]> = None;
+    for (_, node) in frontier {
+        root = Some(match root {
+            None => *node,
+            Some(right) => {
+                let mut input = vec![1];
+                input.extend_from_slice(node);
+                input.extend_from_slice(&right);
+                sha256(&input)
+            }
+        });
     }
-    let mut split = 1usize;
-    while split << 1 < nodes.len() {
-        split <<= 1;
-    }
-    let left = merkle_root(&nodes[..split]);
-    let right = merkle_root(&nodes[split..]);
-    let mut input = vec![1];
-    input.extend_from_slice(&left);
-    input.extend_from_slice(&right);
-    sha256(&input)
+    root.unwrap()
 }
 
-fn read_corpus_state(path: &std::ffi::OsStr, expected: &str) -> Option<Vec<AdmissionEntry>> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() < 52 || &bytes[..7] != b"WRCS\0\x01\x01" {
+fn read_corpus_state(path: &std::ffi::OsStr, expected: &str) -> Option<(u64, Vec<(u8, [u8; 32])>)> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(2166)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() < 53 || bytes.len() > 2165 || &bytes[..7] != b"WRCS\0\x01\x01" {
         return None;
     }
     if u32::from_be_bytes(bytes[7..11].try_into().ok()?) as usize != bytes.len() - 11
@@ -1359,19 +1358,26 @@ fn read_corpus_state(path: &std::ffi::OsStr, expected: &str) -> Option<Vec<Admis
     {
         return None;
     }
-    let count = u64::from_be_bytes(bytes[12..20].try_into().ok()?) as usize;
-    if count > (bytes.len() - 52) / 64 || bytes.len() != 52 + count * 64 {
+    let count = u64::from_be_bytes(bytes[12..20].try_into().ok()?);
+    let frontier_count = bytes[52] as usize;
+    if frontier_count != count.count_ones() as usize || bytes.len() != 53 + frontier_count * 33 {
         return None;
     }
-    let mut entries = Vec::with_capacity(count);
-    for chunk in bytes[52..].chunks_exact(64) {
-        entries.push(AdmissionEntry {
-            claim: chunk[..32].try_into().ok()?,
-            proof: chunk[32..].try_into().ok()?,
-        });
+    let mut frontier = Vec::with_capacity(frontier_count);
+    let mut offset = 53;
+    for _ in 0..frontier_count {
+        let level = bytes[offset];
+        let hash = bytes[offset + 1..offset + 33].try_into().ok()?;
+        if level >= 64
+            || count & (1u64 << level) == 0
+            || frontier.last().is_some_and(|(prior, _)| *prior >= level)
+        {
+            return None;
+        }
+        frontier.push((level, hash));
+        offset += 33;
     }
-    let nodes: Vec<_> = entries.iter().map(admission_leaf).collect();
-    let root = merkle_root(&nodes);
+    let root = frontier_root(&frontier);
     let checkpoint = format!(
         "sha256:{}:{}",
         count,
@@ -1380,7 +1386,30 @@ fn read_corpus_state(path: &std::ffi::OsStr, expected: &str) -> Option<Vec<Admis
     if bytes[20..52] != root || checkpoint != expected {
         return None;
     }
-    Some(entries)
+    Some((count, frontier))
+}
+
+fn append_frontier(
+    count: u64,
+    frontier: &mut Vec<(u8, [u8; 32])>,
+    mut carry: [u8; 32],
+) -> Option<u64> {
+    let next = count.checked_add(1)?;
+    let mut level = 0u8;
+    while count & (1u64 << level) != 0 {
+        let (stored_level, left) = frontier.first().copied()?;
+        if stored_level != level {
+            return None;
+        }
+        frontier.remove(0);
+        let mut input = vec![1];
+        input.extend_from_slice(&left);
+        input.extend_from_slice(&carry);
+        carry = sha256(&input);
+        level += 1;
+    }
+    frontier.insert(0, (level, carry));
+    Some(next)
 }
 
 fn decode_hex_id(value: &str) -> Option<[u8; 32]> {
@@ -1438,23 +1467,21 @@ fn main() {
             reject();
         }
         let prior = prior.to_str().unwrap_or_else(|| reject());
-        let mut entries = read_corpus_state(&state_path, prior).unwrap_or_else(|| reject());
+        let (count, mut frontier) =
+            read_corpus_state(&state_path, prior).unwrap_or_else(|| reject());
         let (claim, proof) = candidate_ids(&candidate).unwrap_or_else(|| reject());
-        entries.push(AdmissionEntry {
-            claim: decode_hex_id(&claim).unwrap(),
-            proof: decode_hex_id(&proof).unwrap(),
-        });
-        let nodes: Vec<_> = entries.iter().map(admission_leaf).collect();
-        let root = merkle_root(&nodes)
+        let leaf = admission_leaf(
+            &decode_hex_id(&claim).unwrap(),
+            &decode_hex_id(&proof).unwrap(),
+        );
+        let next_count = append_frontier(count, &mut frontier, leaf).unwrap_or_else(|| reject());
+        let root = frontier_root(&frontier)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         println!(
             "PROPOSE claim={} proof={} checkpoint=sha256:{}:{}",
-            claim,
-            proof,
-            entries.len(),
-            root
+            claim, proof, next_count, root
         );
         return;
     }

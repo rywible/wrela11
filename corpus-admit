@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -18,13 +19,14 @@ RESPONSE = re.compile(
 )
 
 
-def merkle(nodes):
-    if not nodes:
+def frontier_root(frontier):
+    if not frontier:
         return GENESIS
-    if len(nodes) == 1:
-        return nodes[0]
-    split = 1 << ((len(nodes) - 1).bit_length() - 1)
-    return hashlib.sha256(b"\x01" + merkle(nodes[:split]) + merkle(nodes[split:])).digest()
+    root = None
+    for level in sorted(frontier):
+        node = frontier[level]
+        root = node if root is None else hashlib.sha256(b"\x01" + node + root).digest()
+    return root
 
 
 def leaf(claim, proof):
@@ -32,29 +34,48 @@ def leaf(claim, proof):
     return hashlib.sha256(b"\x00" + record).digest()
 
 
-def encode(entries):
-    root = merkle([leaf(c, p) for c, p in entries])
-    payload = b"\x01" + struct.pack(">Q", len(entries)) + root
-    payload += b"".join(c + p for c, p in entries)
+def append_frontier(count, frontier, claim, proof):
+    updated = dict(frontier)
+    carry = leaf(claim, proof)
+    level = 0
+    while count & (1 << level):
+        carry = hashlib.sha256(b"\x01" + updated.pop(level) + carry).digest()
+        level += 1
+    updated[level] = carry
+    return count + 1, updated
+
+
+def encode(count, frontier):
+    root = frontier_root(frontier)
+    payload = b"\x01" + struct.pack(">Q", count) + root + bytes([len(frontier)])
+    payload += b"".join(bytes([level]) + frontier[level] for level in sorted(frontier))
     return MAGIC + struct.pack(">I", len(payload)) + payload
 
 
 def decode(data):
-    if len(data) < 52 or data[:7] != MAGIC:
+    if len(data) < 53 or len(data) > 2_165 or data[:7] != MAGIC:
         raise ValueError("malformed Certified Corpus State")
     size = struct.unpack(">I", data[7:11])[0]
     payload = data[11:]
     if size != len(payload) or payload[0] != 1:
         raise ValueError("malformed Certified Corpus State")
     count = struct.unpack(">Q", payload[1:9])[0]
-    if count > (len(payload) - 41) // 64 or len(payload) != 41 + count * 64:
-        raise ValueError("malformed Certified Corpus State")
     root = payload[9:41]
-    entries = [(payload[i:i+32], payload[i+32:i+64])
-               for i in range(41, len(payload), 64)]
-    if root != merkle([leaf(c, p) for c, p in entries]):
+    frontier_count = payload[41]
+    if frontier_count != count.bit_count() or len(payload) != 42 + frontier_count * 33:
+        raise ValueError("malformed Certified Corpus State")
+    frontier = {}
+    offset = 42
+    for _ in range(frontier_count):
+        level = payload[offset]
+        digest = payload[offset + 1:offset + 33]
+        offset += 33
+        if level in frontier or level >= 64 or not count & (1 << level):
+            raise ValueError("malformed Certified Corpus State")
+        frontier[level] = digest
+    if list(frontier) != sorted(frontier) or root != frontier_root(frontier):
         raise ValueError("corrupt Certified Corpus State")
-    return entries, f"sha256:{count}:{root.hex()}"
+    return count, frontier, f"sha256:{count}:{root.hex()}"
 
 
 def atomic_write(path, data):
@@ -82,18 +103,34 @@ def main():
             fail("usage: corpus-admit (init|checkpoint) STATE | admit STATE CANDIDATE")
     command, state = sys.argv[1:3]
     try:
-        lock = open(os.path.abspath(state) + ".lock", "a+b")
+        lock_path = os.path.abspath(state) + ".lock"
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
+            os.close(lock_fd)
+            raise OSError("lock must be one unaliased regular file")
+        lock = os.fdopen(lock_fd, "a+b")
         fcntl.flock(lock, fcntl.LOCK_EX)
     except OSError as error:
         fail(f"FAILURE: cannot lock Certified Corpus State: {error}")
     if command == "init":
-        if os.path.exists(state):
+        if os.path.lexists(state):
             fail("FAILURE: Certified Corpus State already exists")
-        atomic_write(state, encode([]))
+        atomic_write(state, encode(0, {}))
         return
     try:
-        original = open(state, "rb").read()
-        entries, prior = decode(original)
+        info = os.lstat(state)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Certified Corpus State must be one unaliased regular file")
+        state_fd = os.open(state, os.O_RDONLY | os.O_NOFOLLOW)
+        opened_info = os.fstat(state_fd)
+        if ((opened_info.st_dev, opened_info.st_ino) != (info.st_dev, info.st_ino) or
+                not stat.S_ISREG(opened_info.st_mode) or opened_info.st_nlink != 1):
+            os.close(state_fd)
+            raise ValueError("Certified Corpus State changed while opening")
+        with os.fdopen(state_fd, "rb") as stream:
+            original = stream.read(2_166)
+        count_before, frontier, prior = decode(original)
     except (OSError, ValueError) as error:
         fail(f"FAILURE: {error}")
     if command == "checkpoint":
@@ -117,33 +154,59 @@ def main():
     checkers = [os.environ.get("WRELA_RUST_CHECKER", "wrela-check-rust"),
                 os.environ.get("WRELA_GO_CHECKER", "wrela-check-go")]
     results = []
-    for checker in checkers:
-        try:
-            result = subprocess.run([checker, "--propose", candidate, state, prior],
-                                    capture_output=True, timeout=timeout)
-            results.append(("response", result.returncode, result.stdout.decode("ascii", "replace")))
-        except subprocess.TimeoutExpired:
-            results.append(("timeout", None, ""))
-        except OSError:
-            results.append(("crash", None, ""))
+    with tempfile.TemporaryDirectory(prefix=".wrela-admission-", dir=os.path.dirname(os.path.abspath(state))) as snapshots:
+        for index, checker in enumerate(checkers):
+            candidate_snapshot = os.path.join(snapshots, f"candidate-{index}")
+            state_snapshot = os.path.join(snapshots, f"state-{index}")
+            for path, data in ((candidate_snapshot, candidate_bytes), (state_snapshot, original)):
+                with open(path, "xb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(path, 0o400)
+            candidate_info = os.lstat(candidate_snapshot)
+            state_info = os.lstat(state_snapshot)
+            try:
+                result = subprocess.run([checker, "--propose", candidate_snapshot, state_snapshot, prior],
+                                        capture_output=True, timeout=timeout)
+                outcome = ("response", result.returncode, result.stdout)
+            except subprocess.TimeoutExpired:
+                outcome = ("timeout", None, b"")
+            except OSError:
+                outcome = ("crash", None, b"")
+            try:
+                current_candidate = os.lstat(candidate_snapshot)
+                current_state = os.lstat(state_snapshot)
+                intact = ((current_candidate.st_dev, current_candidate.st_ino, current_candidate.st_mode, current_candidate.st_nlink) ==
+                          (candidate_info.st_dev, candidate_info.st_ino, candidate_info.st_mode, candidate_info.st_nlink) and
+                          (current_state.st_dev, current_state.st_ino, current_state.st_mode, current_state.st_nlink) ==
+                          (state_info.st_dev, state_info.st_ino, state_info.st_mode, state_info.st_nlink) and
+                          open(candidate_snapshot, "rb").read() == candidate_bytes and
+                          open(state_snapshot, "rb").read() == original)
+            except OSError:
+                intact = False
+            results.append((*outcome, intact))
     if results[0] != results[1]:
         fail(f"CHECKER DIVERGENCE: rust={results[0]} go={results[1]}", 2)
-    kind, status, output = results[0]
-    match = RESPONSE.fullmatch(output) if kind == "response" and status == 0 else None
+    kind, status, output, intact = results[0]
+    match = RESPONSE.fullmatch(output.decode("ascii")) if kind == "response" and status == 0 and intact and output.isascii() else None
     if not match:
         fail(f"FAILURE: both Required Checkers returned {kind} status={status}")
     claim, proof, proposed, count, _root = match.groups()
-    if int(count) != len(entries) + 1:
+    if int(count) != count_before + 1:
         fail("FAILURE: malformed unanimous Checker response")
-    next_entries = entries + [(bytes.fromhex(claim), bytes.fromhex(proof))]
-    expected_bytes = encode(next_entries)
-    _, expected = decode(expected_bytes)
+    next_count, next_frontier = append_frontier(count_before, frontier, bytes.fromhex(claim), bytes.fromhex(proof))
+    expected_bytes = encode(next_count, next_frontier)
+    _, _, expected = decode(expected_bytes)
     if proposed != expected:
         fail("FAILURE: malformed unanimous Checker response")
     # Reconfirm that neither input changed while the independent processes ran.
     try:
-        if open(state, "rb").read() != original or open(candidate, "rb").read() != candidate_bytes:
-            fail("FAILURE: admission inputs changed during checking")
+        current_info = os.lstat(state)
+        if (not stat.S_ISREG(current_info.st_mode) or current_info.st_nlink != 1 or
+                (current_info.st_dev, current_info.st_ino) != (info.st_dev, info.st_ino) or
+                open(state, "rb").read() != original):
+            fail("FAILURE: Certified Corpus State changed during checking")
     except OSError:
         fail("FAILURE: admission inputs changed during checking")
     atomic_write(state, expected_bytes)

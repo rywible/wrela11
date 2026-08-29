@@ -282,7 +282,8 @@ the ordinary exact remaining-byte length. Its payload is:
 hash_algorithm:u8 = 01
 leaf_count:u64
 merkle_root:32
-admissions:(claim_identity:32 || proof_identity:32) * leaf_count
+frontier_count:u8
+frontier:(level:u8 || subtree_root:32) * frontier_count
 ```
 
 Hash algorithm `01` is SHA-256 with the RFC 9162 Merkle Tree Hash shape. The
@@ -295,16 +296,28 @@ Corpus Root checkpoint renders as
 `sha256:<leaf-count-in-canonical-decimal>:<lowercase-root-hex>`. The algorithm
 tag, leaf count, and root are all mandatory; none may be inferred or omitted.
 
-The stored count MUST equal the number of admission records and the stored root
-MUST recompute exactly. Any truncation, trailing bytes, unknown hash algorithm,
-count inconsistency, or root mismatch makes the state invalid. The journal is
-ordered. Claim and Proof identities remain functions only of canonical content,
-so admission order does not affect them; changing journal order changes its
-Corpus Root.
+The frontier is the compact RFC 9162 append state, not the Acceptance Journal.
+It contains one perfect-subtree root for each set bit in `leaf_count`, ordered
+by strictly increasing bit position; `frontier_count` MUST equal the population
+count of `leaf_count`. Folding from low to high combines each older, larger
+subtree on the left of the accumulated newer suffix. Appending a leaf carries
+through consecutive occupied low levels using the interior-node hash and stores
+the result at the first unoccupied level. Thus canonical state is at most 2,165
+bytes and admission work and state input are O(log `leaf_count`), never
+proportional to prior admissions. Journal-entry persistence and replay are a
+separate contract milestone.
 
-For a Corpus Admission proposal, a Required Checker receives a canonical
-candidate path, the same prior Certified Corpus State path, and the exact prior
-Corpus Root checkpoint. It MUST validate the state and supplied checkpoint,
+The stored root MUST recompute exactly from the frontier. Any truncation,
+trailing bytes, unknown hash algorithm, count/frontier inconsistency, duplicate
+or unordered level, level absent from the count, or root mismatch makes the
+state invalid. The journal committed by the frontier is ordered. Claim and
+Proof identities remain functions only of canonical content, so admission order
+does not affect them; changing journal order changes its Corpus Root.
+
+For a Corpus Admission proposal, each Required Checker receives its own path to
+an identical canonical candidate snapshot, its own path to an identical prior
+Certified Corpus State snapshot, and the exact same prior Corpus Root
+checkpoint. It MUST validate the state and supplied checkpoint,
 validate the candidate Proof, calculate the candidate Claim and Proof
 identities, append that exact identity pair in memory, and independently
 calculate the proposed next checkpoint. It MUST NOT modify Certified Corpus
@@ -316,13 +329,28 @@ PROPOSE claim=<claim-id> proof=<proof-id> checkpoint=<next-corpus-root>
 
 plus LF and exits zero. Rejection retains the ordinary `REJECT` response.
 
-The coordinator invokes the Rust and Go Required Checkers as separate
-processes with the same candidate bytes, prior state, and prior Corpus Root. It
-may atomically replace the prior state only when both processes exit zero and
+Under one state lock, the coordinator reads and validates each live input
+exactly once, then invokes the Rust and Go Required Checkers as separate
+processes using separate coordinator-owned, private, read-only snapshots with
+identical candidate bytes, prior state bytes, and prior Corpus Root. A Checker
+never receives a live candidate or live state path. Snapshot identity, mode,
+link count, and bytes are checked after each invocation; tampering rejects.
+Checker standard output is captured and compared as exact bytes before any
+ASCII decoding or protocol parsing, so distinct invalid byte strings diverge.
+
+Certified Corpus State is one unaliased regular file. The coordinator uses a
+non-symlink, unaliased regular lock object for its canonical absolute path and
+rejects a state path that is a symbolic link, has multiple hard links, is not a
+regular file, or changes identity while being opened. Concurrent admissions
+therefore share one lock and replacement target rather than racing through
+aliases.
+
+The coordinator may atomically replace the prior state only when both processes
+exit zero and
 their complete canonical responses agree byte-for-byte, and only after the
 agreed count and root are confirmed against the exact state bytes it will
-write. Candidate and prior-state bytes MUST be rechecked for change before the
-atomic replacement. A rejection by both is failure. Any disagreement in exit
+write. Live prior-state identity and bytes MUST be rechecked before the atomic
+replacement. A rejection by both is failure. Any disagreement in exit
 status or response—including rejection by one, crash, timeout, malformed
 response, Claim or Proof identity mismatch, or proposed-root mismatch—is
 Checker Divergence. Every failure before replacement leaves the prior state

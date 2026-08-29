@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -1381,7 +1382,100 @@ func identity(domain string, content []byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+type admissionEntry struct{ claim, proof [32]byte }
+
+func admissionLeaf(entry admissionEntry) [32]byte {
+	b := append([]byte("WRELA-CORPUS-ADMISSION-V1\x00"), entry.claim[:]...)
+	b = append(b, entry.proof[:]...)
+	return sha256.Sum256(append([]byte{0}, b...))
+}
+
+func merkleRoot(nodes [][32]byte) [32]byte {
+	if len(nodes) == 0 {
+		return sha256.Sum256(nil)
+	}
+	if len(nodes) == 1 {
+		return nodes[0]
+	}
+	split := 1
+	for split<<1 < len(nodes) {
+		split <<= 1
+	}
+	left, right := merkleRoot(nodes[:split]), merkleRoot(nodes[split:])
+	b := append([]byte{1}, left[:]...)
+	b = append(b, right[:]...)
+	return sha256.Sum256(b)
+}
+
+func readCorpusState(path, expected string) ([]admissionEntry, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) < 52 || !bytes.Equal(b[:7], []byte{'W', 'R', 'C', 'S', 0, 1, 1}) || int(binary.BigEndian.Uint32(b[7:11])) != len(b)-11 || b[11] != 1 {
+		return nil, false
+	}
+	count := binary.BigEndian.Uint64(b[12:20])
+	if count > uint64((len(b)-52)/64) || len(b) != 52+int(count)*64 {
+		return nil, false
+	}
+	entries := make([]admissionEntry, count)
+	nodes := make([][32]byte, count)
+	for i := range entries {
+		copy(entries[i].claim[:], b[52+i*64:84+i*64])
+		copy(entries[i].proof[:], b[84+i*64:116+i*64])
+		nodes[i] = admissionLeaf(entries[i])
+	}
+	root := merkleRoot(nodes)
+	checkpoint := fmt.Sprintf("sha256:%d:%x", count, root)
+	return entries, bytes.Equal(root[:], b[20:52]) && checkpoint == expected
+}
+
+func candidateIDs(b []byte) (string, string, bool) {
+	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {
+		claim, proof, ok := checkCorpusInput(b)
+		if !ok {
+			return "", "", false
+		}
+		return identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof), true
+	}
+	claim, ok := checkProof(b)
+	if !ok {
+		return "", "", false
+	}
+	return identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", b), true
+}
+
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "--propose" {
+		candidate, err := os.Open(os.Args[2])
+		if err != nil {
+			reject()
+		}
+		defer candidate.Close()
+		b, err := io.ReadAll(io.LimitReader(candidate, maxProofBytes+1))
+		if err != nil || len(b) > maxProofBytes {
+			reject()
+		}
+		entries, ok := readCorpusState(os.Args[3], os.Args[4])
+		if !ok {
+			reject()
+		}
+		claim, proof, ok := candidateIDs(b)
+		if !ok {
+			reject()
+		}
+		var entry admissionEntry
+		cb, _ := hex.DecodeString(claim)
+		pb, _ := hex.DecodeString(proof)
+		copy(entry.claim[:], cb)
+		copy(entry.proof[:], pb)
+		entries = append(entries, entry)
+		nodes := make([][32]byte, len(entries))
+		for i := range entries {
+			nodes[i] = admissionLeaf(entries[i])
+		}
+		root := merkleRoot(nodes)
+		fmt.Printf("PROPOSE claim=%s proof=%s checkpoint=sha256:%d:%x\n", claim, proof, len(entries), root)
+		return
+	}
 	if len(os.Args) != 2 {
 		reject()
 	}

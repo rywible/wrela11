@@ -1315,12 +1315,150 @@ fn identity(domain: &[u8], content: &[u8]) -> String {
     sha256(&input).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[derive(Clone)]
+struct AdmissionEntry {
+    claim: [u8; 32],
+    proof: [u8; 32],
+}
+
+fn admission_leaf(entry: &AdmissionEntry) -> [u8; 32] {
+    let mut data = b"WRELA-CORPUS-ADMISSION-V1\0".to_vec();
+    data.extend_from_slice(&entry.claim);
+    data.extend_from_slice(&entry.proof);
+    let mut input = vec![0];
+    input.extend(data);
+    sha256(&input)
+}
+
+fn merkle_root(nodes: &[[u8; 32]]) -> [u8; 32] {
+    if nodes.is_empty() {
+        return sha256(&[]);
+    }
+    if nodes.len() == 1 {
+        return nodes[0];
+    }
+    let mut split = 1usize;
+    while split << 1 < nodes.len() {
+        split <<= 1;
+    }
+    let left = merkle_root(&nodes[..split]);
+    let right = merkle_root(&nodes[split..]);
+    let mut input = vec![1];
+    input.extend_from_slice(&left);
+    input.extend_from_slice(&right);
+    sha256(&input)
+}
+
+fn read_corpus_state(path: &std::ffi::OsStr, expected: &str) -> Option<Vec<AdmissionEntry>> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 52 || &bytes[..7] != b"WRCS\0\x01\x01" {
+        return None;
+    }
+    if u32::from_be_bytes(bytes[7..11].try_into().ok()?) as usize != bytes.len() - 11
+        || bytes[11] != 1
+    {
+        return None;
+    }
+    let count = u64::from_be_bytes(bytes[12..20].try_into().ok()?) as usize;
+    if count > (bytes.len() - 52) / 64 || bytes.len() != 52 + count * 64 {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(count);
+    for chunk in bytes[52..].chunks_exact(64) {
+        entries.push(AdmissionEntry {
+            claim: chunk[..32].try_into().ok()?,
+            proof: chunk[32..].try_into().ok()?,
+        });
+    }
+    let nodes: Vec<_> = entries.iter().map(admission_leaf).collect();
+    let root = merkle_root(&nodes);
+    let checkpoint = format!(
+        "sha256:{}:{}",
+        count,
+        root.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    if bytes[20..52] != root || checkpoint != expected {
+        return None;
+    }
+    Some(entries)
+}
+
+fn decode_hex_id(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn candidate_ids(bytes: &[u8]) -> Option<(String, String)> {
+    if bytes.starts_with(b"WRCI") {
+        let (claim, proof) = check_corpus_input(bytes)?;
+        return Some((
+            identity(b"WRELA-CLAIM-ID-V1", &claim),
+            identity(b"WRELA-PROOF-ID-V1", &proof),
+        ));
+    }
+    let claim = check_proof(bytes)?;
+    Some((
+        identity(b"WRELA-CLAIM-ID-V1", claim),
+        identity(b"WRELA-PROOF-ID-V1", bytes),
+    ))
+}
+
 fn main() {
     let mut args = env::args_os();
     args.next();
-    let Some(proof_path) = args.next() else {
+    let Some(first) = args.next() else {
         reject();
     };
+    if first == "--propose" {
+        let Some(candidate_path) = args.next() else {
+            reject();
+        };
+        let Some(state_path) = args.next() else {
+            reject();
+        };
+        let Some(prior) = args.next() else {
+            reject();
+        };
+        if args.next().is_some() {
+            reject();
+        }
+        let mut candidate = Vec::new();
+        fs::File::open(candidate_path)
+            .unwrap_or_else(|_| reject())
+            .take(MAX_PROOF_BYTES + 1)
+            .read_to_end(&mut candidate)
+            .unwrap_or_else(|_| reject());
+        if candidate.len() as u64 > MAX_PROOF_BYTES {
+            reject();
+        }
+        let prior = prior.to_str().unwrap_or_else(|| reject());
+        let mut entries = read_corpus_state(&state_path, prior).unwrap_or_else(|| reject());
+        let (claim, proof) = candidate_ids(&candidate).unwrap_or_else(|| reject());
+        entries.push(AdmissionEntry {
+            claim: decode_hex_id(&claim).unwrap(),
+            proof: decode_hex_id(&proof).unwrap(),
+        });
+        let nodes: Vec<_> = entries.iter().map(admission_leaf).collect();
+        let root = merkle_root(&nodes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        println!(
+            "PROPOSE claim={} proof={} checkpoint=sha256:{}:{}",
+            claim,
+            proof,
+            entries.len(),
+            root
+        );
+        return;
+    }
+    let proof_path = first;
     if args.next().is_some() {
         reject();
     }

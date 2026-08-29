@@ -273,6 +273,71 @@ Claim and Proof nodes rather than to an enclosing checking input. A Derived
 Object identity is
 `SHA256(ASCII("WRELA-FORMAL-OBJECT-ID-V1") || 00 || complete_derived_object_node)`.
 
+## Certified Corpus State and unanimous admission
+
+Certified Corpus State has marker `WRCS`, version `00 01`, node tag `01`, and
+the ordinary exact remaining-byte length. Its payload is:
+
+```text
+hash_algorithm:u8 = 01
+leaf_count:u64
+merkle_root:32
+admissions:(claim_identity:32 || proof_identity:32) * leaf_count
+```
+
+Hash algorithm `01` is SHA-256 with the RFC 9162 Merkle Tree Hash shape. The
+empty tree root is `SHA256(empty)`. An admission record is
+`ASCII("WRELA-CORPUS-ADMISSION-V1") || 00 || claim_identity || proof_identity`.
+A leaf is `SHA256(00 || admission_record)`. An interior node is
+`SHA256(01 || left_root || right_root)`, recursively splitting a non-singleton
+tree at the largest power of two strictly smaller than its leaf count. The
+Corpus Root checkpoint renders as
+`sha256:<leaf-count-in-canonical-decimal>:<lowercase-root-hex>`. The algorithm
+tag, leaf count, and root are all mandatory; none may be inferred or omitted.
+
+The stored count MUST equal the number of admission records and the stored root
+MUST recompute exactly. Any truncation, trailing bytes, unknown hash algorithm,
+count inconsistency, or root mismatch makes the state invalid. The journal is
+ordered. Claim and Proof identities remain functions only of canonical content,
+so admission order does not affect them; changing journal order changes its
+Corpus Root.
+
+For a Corpus Admission proposal, a Required Checker receives a canonical
+candidate path, the same prior Certified Corpus State path, and the exact prior
+Corpus Root checkpoint. It MUST validate the state and supplied checkpoint,
+validate the candidate Proof, calculate the candidate Claim and Proof
+identities, append that exact identity pair in memory, and independently
+calculate the proposed next checkpoint. It MUST NOT modify Certified Corpus
+State. Success writes exactly:
+
+```text
+PROPOSE claim=<claim-id> proof=<proof-id> checkpoint=<next-corpus-root>
+```
+
+plus LF and exits zero. Rejection retains the ordinary `REJECT` response.
+
+The coordinator invokes the Rust and Go Required Checkers as separate
+processes with the same candidate bytes, prior state, and prior Corpus Root. It
+may atomically replace the prior state only when both processes exit zero and
+their complete canonical responses agree byte-for-byte, and only after the
+agreed count and root are confirmed against the exact state bytes it will
+write. Candidate and prior-state bytes MUST be rechecked for change before the
+atomic replacement. A rejection by both is failure. Any disagreement in exit
+status or response—including rejection by one, crash, timeout, malformed
+response, Claim or Proof identity mismatch, or proposed-root mismatch—is
+Checker Divergence. Every failure before replacement leaves the prior state
+byte-for-byte unchanged. The coordinator never selects one Required Checker as
+authoritative.
+
+The fixed worked checkpoints are:
+
+| Acceptance Journal | Corpus Root |
+| --- | --- |
+| empty | `sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| canonical golden Proof | `sha256:1:0f482b0a74d71ddbc68a7278737b26269374c8544eb3ad47c608850e9584bb07` |
+| golden, alternate | `sha256:2:65af7c9ceafd0a9d2fd29fa02ef4785f793f8f8db32781732f60c53f75df8a87` |
+| alternate, golden | `sha256:2:2e467f364820d5dce8b82113b51ebc26e0720a7aaec194ce4e5373d21619e1e6` |
+
 ## Reusable corpus content
 
 The corpus-aware checking input has marker `WRCI`, version `00 01`, node tag
@@ -393,11 +458,13 @@ reflexivity followed by universal introduction:
 
 ## Required Checker process protocol
 
-Each Required Checker executable accepts exactly one canonical-input path. A
-Proof acceptance writes exactly `ACCEPT claim=<claim-id> proof=<proof-id>` plus LF to
-standard output and exits zero. A canonical Foundation manifest writes exactly
-`FOUNDATION root=<foundation-root>` plus LF and exits zero. Rejection writes
-exactly `REJECT` plus LF and
-exits nonzero. Diagnostics may be written to standard error and are
-non-authoritative. Rust and Go Required Checkers consume the same Proof bytes
-as separate processes and MUST agree on status and the complete output line.
+Each Required Checker executable accepts either one canonical-input path or the
+admission form `--propose CANDIDATE STATE PRIOR-CORPUS-ROOT`. A Proof acceptance
+writes exactly `ACCEPT claim=<claim-id> proof=<proof-id>` plus LF to standard
+output and exits zero. A canonical Foundation manifest writes exactly
+`FOUNDATION root=<foundation-root>` plus LF and exits zero. Admission uses the
+exact `PROPOSE` response specified above. Rejection writes exactly `REJECT` plus
+LF and exits nonzero. Diagnostics may be written to standard error and are
+non-authoritative. Rust and Go Required Checkers consume the same canonical
+bytes as separate processes and MUST agree on status and the complete output
+line.

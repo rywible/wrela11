@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Black-box coordinator for unanimous Corpus Admission."""
+
+import fcntl
+import hashlib
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+MAGIC = b"WRCS\x00\x01\x01"
+GENESIS = hashlib.sha256(b"").digest()
+RESPONSE = re.compile(
+    r"PROPOSE claim=([0-9a-f]{64}) proof=([0-9a-f]{64}) "
+    r"checkpoint=(sha256:([0-9]+):([0-9a-f]{64}))\n\Z"
+)
+
+
+def merkle(nodes):
+    if not nodes:
+        return GENESIS
+    if len(nodes) == 1:
+        return nodes[0]
+    split = 1 << ((len(nodes) - 1).bit_length() - 1)
+    return hashlib.sha256(b"\x01" + merkle(nodes[:split]) + merkle(nodes[split:])).digest()
+
+
+def leaf(claim, proof):
+    record = b"WRELA-CORPUS-ADMISSION-V1\x00" + claim + proof
+    return hashlib.sha256(b"\x00" + record).digest()
+
+
+def encode(entries):
+    root = merkle([leaf(c, p) for c, p in entries])
+    payload = b"\x01" + struct.pack(">Q", len(entries)) + root
+    payload += b"".join(c + p for c, p in entries)
+    return MAGIC + struct.pack(">I", len(payload)) + payload
+
+
+def decode(data):
+    if len(data) < 52 or data[:7] != MAGIC:
+        raise ValueError("malformed Certified Corpus State")
+    size = struct.unpack(">I", data[7:11])[0]
+    payload = data[11:]
+    if size != len(payload) or payload[0] != 1:
+        raise ValueError("malformed Certified Corpus State")
+    count = struct.unpack(">Q", payload[1:9])[0]
+    if count > (len(payload) - 41) // 64 or len(payload) != 41 + count * 64:
+        raise ValueError("malformed Certified Corpus State")
+    root = payload[9:41]
+    entries = [(payload[i:i+32], payload[i+32:i+64])
+               for i in range(41, len(payload), 64)]
+    if root != merkle([leaf(c, p) for c, p in entries]):
+        raise ValueError("corrupt Certified Corpus State")
+    return entries, f"sha256:{count}:{root.hex()}"
+
+
+def atomic_write(path, data):
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary = tempfile.mkstemp(prefix=".wrela-state-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def fail(message, code=1):
+    print(message)
+    raise SystemExit(code)
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("init", "checkpoint"):
+        if len(sys.argv) != 4 or sys.argv[1] != "admit":
+            fail("usage: corpus-admit (init|checkpoint) STATE | admit STATE CANDIDATE")
+    command, state = sys.argv[1:3]
+    try:
+        lock = open(os.path.abspath(state) + ".lock", "a+b")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError as error:
+        fail(f"FAILURE: cannot lock Certified Corpus State: {error}")
+    if command == "init":
+        if os.path.exists(state):
+            fail("FAILURE: Certified Corpus State already exists")
+        atomic_write(state, encode([]))
+        return
+    try:
+        original = open(state, "rb").read()
+        entries, prior = decode(original)
+    except (OSError, ValueError) as error:
+        fail(f"FAILURE: {error}")
+    if command == "checkpoint":
+        print(prior)
+        return
+
+    candidate = sys.argv[3]
+    try:
+        with open(candidate, "rb") as stream:
+            candidate_bytes = stream.read(1_048_577)
+        if len(candidate_bytes) > 1_048_576:
+            fail("FAILURE: candidate exceeds resource limit")
+    except OSError as error:
+        fail(f"FAILURE: {error}")
+    try:
+        timeout = float(os.environ.get("WRELA_CHECKER_TIMEOUT", "5"))
+        if timeout <= 0:
+            raise ValueError
+    except ValueError:
+        fail("FAILURE: invalid Required Checker timeout")
+    checkers = [os.environ.get("WRELA_RUST_CHECKER", "wrela-check-rust"),
+                os.environ.get("WRELA_GO_CHECKER", "wrela-check-go")]
+    results = []
+    for checker in checkers:
+        try:
+            result = subprocess.run([checker, "--propose", candidate, state, prior],
+                                    capture_output=True, timeout=timeout)
+            results.append(("response", result.returncode, result.stdout.decode("ascii", "replace")))
+        except subprocess.TimeoutExpired:
+            results.append(("timeout", None, ""))
+        except OSError:
+            results.append(("crash", None, ""))
+    if results[0] != results[1]:
+        fail(f"CHECKER DIVERGENCE: rust={results[0]} go={results[1]}", 2)
+    kind, status, output = results[0]
+    match = RESPONSE.fullmatch(output) if kind == "response" and status == 0 else None
+    if not match:
+        fail(f"FAILURE: both Required Checkers returned {kind} status={status}")
+    claim, proof, proposed, count, _root = match.groups()
+    if int(count) != len(entries) + 1:
+        fail("FAILURE: malformed unanimous Checker response")
+    next_entries = entries + [(bytes.fromhex(claim), bytes.fromhex(proof))]
+    expected_bytes = encode(next_entries)
+    _, expected = decode(expected_bytes)
+    if proposed != expected:
+        fail("FAILURE: malformed unanimous Checker response")
+    # Reconfirm that neither input changed while the independent processes ran.
+    try:
+        if open(state, "rb").read() != original or open(candidate, "rb").read() != candidate_bytes:
+            fail("FAILURE: admission inputs changed during checking")
+    except OSError:
+        fail("FAILURE: admission inputs changed during checking")
+    atomic_write(state, expected_bytes)
+    print(f"ADMITTED claim={claim} proof={proof} checkpoint={expected}")
+
+
+if __name__ == "__main__":
+    main()

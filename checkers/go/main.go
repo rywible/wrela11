@@ -778,10 +778,10 @@ type corpusRef struct {
 	id   [32]byte
 }
 type corpusEntry struct {
-	id               [32]byte
-	kind             byte
-	content, formula []byte
-	dependencies     []corpusRef
+	id                         [32]byte
+	kind                       byte
+	content, formula, evidence []byte
+	dependencies               []corpusRef
 }
 
 func readID(data []byte, offset *int) ([32]byte, bool) {
@@ -811,6 +811,65 @@ func scanExtendedTerm(data []byte, scope uint32, objects map[[32]byte]bool) (int
 		var id [32]byte
 		copy(id[:], p)
 		objects[id] = true
+	default:
+		return 0, false
+	}
+	return used, true
+}
+
+func scanExtendedTermLen(data []byte, scope uint32) (int, bool) {
+	tag, p, used, ok := node(data)
+	if !ok {
+		return 0, false
+	}
+	if tag == 1 && len(p) == 4 && binary.BigEndian.Uint32(p) < scope {
+		return used, true
+	}
+	if tag == 7 && len(p) == 32 {
+		return used, true
+	}
+	return 0, false
+}
+
+func scanExtendedFormulaLen(data []byte, scope uint32, level int) (int, bool) {
+	if level > maxFormulaDepth {
+		return 0, false
+	}
+	tag, p, used, ok := node(data)
+	if !ok {
+		return 0, false
+	}
+	switch tag {
+	case 2, 3:
+		a, ok := scanExtendedTermLen(p, scope)
+		if !ok {
+			return 0, false
+		}
+		b, ok := scanExtendedTermLen(p[a:], scope)
+		if !ok || a+b != len(p) {
+			return 0, false
+		}
+	case 4:
+		if len(p) != 0 {
+			return 0, false
+		}
+	case 5:
+		a, ok := scanExtendedFormulaLen(p, scope, level+1)
+		if !ok {
+			return 0, false
+		}
+		b, ok := scanExtendedFormulaLen(p[a:], scope, level+1)
+		if !ok || a+b != len(p) {
+			return 0, false
+		}
+	case 6:
+		if scope == ^uint32(0) {
+			return 0, false
+		}
+		n, ok := scanExtendedFormulaLen(p, scope+1, level+1)
+		if !ok || n != len(p) {
+			return 0, false
+		}
 	default:
 		return 0, false
 	}
@@ -882,7 +941,7 @@ func parseContentNode(data []byte) (byte, []corpusRef, []byte, int, bool) {
 	}
 	offset := 0
 	count, ok := readU32(p, &offset)
-	if !ok {
+	if !ok || count > 4096 || uint64(count) > uint64(len(p)-offset)/33 {
 		return 0, nil, nil, 0, false
 	}
 	deps := make([]corpusRef, 0, count)
@@ -958,6 +1017,181 @@ func sameRefs(a, b []corpusRef) bool {
 	return true
 }
 
+type extendedJudgment struct {
+	depth      uint32
+	context    [][]byte
+	conclusion []byte
+}
+
+func scanExtendedJudgment(data []byte) (int, bool) {
+	offset := 0
+	depth, ok := readU32(data, &offset)
+	if !ok {
+		return 0, false
+	}
+	count, ok := readU32(data, &offset)
+	if !ok || count > maxContextSize {
+		return 0, false
+	}
+	for n := uint32(0); n < count; n++ {
+		size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
+		if !ok {
+			return 0, false
+		}
+		offset += size
+		if offset > maxJudgmentBytes {
+			return 0, false
+		}
+	}
+	size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
+	if !ok {
+		return 0, false
+	}
+	return offset + size, true
+}
+
+func parseExtendedJudgment(data []byte) (*extendedJudgment, int, bool) {
+	offset := 0
+	depth, ok := readU32(data, &offset)
+	if !ok {
+		return nil, 0, false
+	}
+	count, ok := readU32(data, &offset)
+	if !ok || count > maxContextSize {
+		return nil, 0, false
+	}
+	context := make([][]byte, 0, count)
+	for n := uint32(0); n < count; n++ {
+		size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
+		if !ok {
+			return nil, 0, false
+		}
+		context = append(context, append([]byte{}, data[offset:offset+size]...))
+		offset += size
+	}
+	size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
+	if !ok {
+		return nil, 0, false
+	}
+	conclusion := append([]byte{}, data[offset:offset+size]...)
+	offset += size
+	return &extendedJudgment{depth, context, conclusion}, offset, true
+}
+
+func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]int, accepted map[[32]byte]bool) ([]byte, bool) {
+	tag, p, used, ok := node(proof)
+	if !ok || tag != 0x32 || used != len(proof) || len(p) == 0 || p[0] != 0x30 {
+		return nil, false
+	}
+	_, deps, claimFormula, claimUsed, ok := parseContentNode(p)
+	if !ok {
+		return nil, false
+	}
+	claimNode := append([]byte{}, p[:claimUsed]...)
+	declaredClaims, declaredObjects := map[[32]byte]bool{}, map[[32]byte]bool{}
+	for _, d := range deps {
+		at, found := indexes[d.id]
+		if !found || entries[at].kind != d.kind || !accepted[d.id] {
+			return nil, false
+		}
+		if d.kind == 1 {
+			declaredClaims[d.id] = true
+		} else {
+			declaredObjects[d.id] = true
+		}
+	}
+	offset := claimUsed
+	count, ok := readU32(p, &offset)
+	if !ok || count == 0 || count > maxTapeLength {
+		return nil, false
+	}
+	total := 0
+	usedClaims := map[[32]byte]bool{}
+	var final *extendedJudgment
+	for n := uint32(0); n < count; n++ {
+		rule, body, stepUsed, ok := node(p[offset:])
+		if !ok {
+			return nil, false
+		}
+		offset += stepUsed
+		prefix, ok := scanExtendedJudgment(body)
+		if !ok || prefix > maxJudgmentBytes {
+			return nil, false
+		}
+		if total > maxTapeJudgmentBytes-prefix {
+			return nil, false
+		}
+		total += prefix
+		j, at, ok := parseExtendedJudgment(body)
+		if !ok || at != prefix {
+			return nil, false
+		}
+		objects := map[[32]byte]bool{}
+		for _, f := range append(append([][]byte{}, j.context...), j.conclusion) {
+			size, ok := scanExtendedFormula(f, j.depth, 1, objects)
+			if !ok || size != len(f) {
+				return nil, false
+			}
+		}
+		for id := range objects {
+			if !declaredObjects[id] {
+				return nil, false
+			}
+		}
+		switch rule {
+		case 1:
+			index, ok := readU32(body, &at)
+			if !ok || index >= uint32(len(j.context)) || !bytes.Equal(j.context[index], j.conclusion) {
+				return nil, false
+			}
+		case 11:
+			termObjects := map[[32]byte]bool{}
+			size, ok := scanExtendedTerm(body[at:], j.depth, termObjects)
+			if !ok {
+				return nil, false
+			}
+			term := body[at : at+size]
+			at += size
+			if !bytes.Equal(j.conclusion, encodeNode(3, append(append([]byte{}, term...), term...))) {
+				return nil, false
+			}
+			for id := range termObjects {
+				if !declaredObjects[id] {
+					return nil, false
+				}
+			}
+		case 24:
+			if j.depth != 0 || len(j.context) != 0 {
+				return nil, false
+			}
+			id, ok := readID(body, &at)
+			if !ok || !declaredClaims[id] || !accepted[id] {
+				return nil, false
+			}
+			dep := entries[indexes[id]]
+			if dep.kind != 1 || !bytes.Equal(j.conclusion, dep.formula) {
+				return nil, false
+			}
+			usedClaims[id] = true
+		default:
+			return nil, false
+		}
+		if at != len(body) {
+			return nil, false
+		}
+		final = j
+	}
+	if offset != len(p) || final == nil || final.depth != 0 || len(final.context) != 0 || !bytes.Equal(final.conclusion, claimFormula) || !sameIDSet(usedClaims, declaredClaims) {
+		return nil, false
+	}
+	claimObjects := map[[32]byte]bool{}
+	size, ok := scanExtendedFormula(claimFormula, 0, 1, claimObjects)
+	if !ok || size != len(claimFormula) || !sameIDSet(claimObjects, declaredObjects) {
+		return nil, false
+	}
+	return claimNode, true
+}
+
 func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 	if len(data) < 11 || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
 		return nil, nil, false
@@ -965,7 +1199,7 @@ func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 	p := data[11:]
 	offset := 0
 	count, ok := readU32(p, &offset)
-	if !ok || count > 4096 {
+	if !ok || count > 4096 || uint64(count) > uint64(len(p)-offset)/37 {
 		return nil, nil, false
 	}
 	entries := make([]corpusEntry, 0, count)
@@ -981,11 +1215,20 @@ func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 		}
 		content := append([]byte{}, p[offset:offset+used]...)
 		offset += used
+		var evidence []byte
+		if kind == 1 {
+			_, _, evidenceUsed, ok := node(p[offset:])
+			if !ok {
+				return nil, nil, false
+			}
+			evidence = append([]byte{}, p[offset:offset+evidenceUsed]...)
+			offset += evidenceUsed
+		}
 		if _, found := indexes[declared]; found {
 			return nil, nil, false
 		}
 		indexes[declared] = len(entries)
-		entries = append(entries, corpusEntry{declared, kind, content, formula, deps})
+		entries = append(entries, corpusEntry{declared, kind, content, formula, evidence, deps})
 	}
 	for _, e := range entries {
 		for _, d := range e.dependencies {
@@ -1029,17 +1272,20 @@ func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 		}
 	}
 	certCount, ok := readU32(p, &offset)
-	if !ok || certCount > 4096 {
+	if !ok || certCount > 4096 || uint64(certCount) > uint64(len(p)-offset)/64 {
 		return nil, nil, false
 	}
-	certified := map[[32]byte]bool{}
+	certifications := map[[32]byte][32]byte{}
 	for n := uint32(0); n < certCount; n++ {
 		oid, ok := readID(p, &offset)
 		if !ok {
 			return nil, nil, false
 		}
 		cid, ok := readID(p, &offset)
-		if !ok || certified[oid] {
+		if !ok {
+			return nil, nil, false
+		}
+		if _, duplicate := certifications[oid]; duplicate {
 			return nil, nil, false
 		}
 		oi, ofound := indexes[oid]
@@ -1052,14 +1298,7 @@ func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 		if !ok || object.kind != 2 || claim.kind != 1 || !sameRefs(object.dependencies, claim.dependencies) || !bytes.Equal(claim.formula, exact) {
 			return nil, nil, false
 		}
-		certified[oid] = true
-	}
-	for _, entry := range entries {
-		for _, d := range entry.dependencies {
-			if d.kind == 2 && !certified[d.id] {
-				return nil, nil, false
-			}
-		}
+		certifications[oid] = cid
 	}
 	nameCount, ok := readU32(p, &offset)
 	if !ok || nameCount > 4096 {
@@ -1088,105 +1327,47 @@ func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
 			return nil, nil, false
 		}
 	}
-	candidate := append([]byte{}, p[offset:]...)
-	tag, proofPayload, used, ok := node(candidate)
-	if !ok || tag != 0x32 || used != len(candidate) {
-		return nil, nil, false
-	}
-	if len(proofPayload) == 0 || proofPayload[0] != 0x30 {
-		return nil, nil, false
-	}
-	_, deps, claimFormula, claimUsed, ok := parseContentNode(proofPayload)
-	if !ok {
-		return nil, nil, false
-	}
-	claimNode := append([]byte{}, proofPayload[:claimUsed]...)
-	declaredClaims, declaredObjects := map[[32]byte]bool{}, map[[32]byte]bool{}
-	for _, d := range deps {
-		at, found := indexes[d.id]
-		if !found || entries[at].kind != d.kind || (d.kind == 2 && !certified[d.id]) {
-			return nil, nil, false
-		}
-		if d.kind == 1 {
-			declaredClaims[d.id] = true
-		} else {
-			declaredObjects[d.id] = true
-		}
-	}
-	proofOffset := claimUsed
-	stepCount, ok := readU32(proofPayload, &proofOffset)
-	if !ok || stepCount == 0 || stepCount > maxTapeLength {
-		return nil, nil, false
-	}
-	usedClaims := map[[32]byte]bool{}
-	var finalFormula []byte
-	for n := uint32(0); n < stepCount; n++ {
-		rule, body, stepUsed, ok := node(proofPayload[proofOffset:])
-		if !ok {
-			return nil, nil, false
-		}
-		proofOffset += stepUsed
-		at := 0
-		depth, ok := readU32(body, &at)
-		if !ok || depth != 0 {
-			return nil, nil, false
-		}
-		assumptions, ok := readU32(body, &at)
-		if !ok || assumptions != 0 {
-			return nil, nil, false
-		}
-		objects := map[[32]byte]bool{}
-		size, ok := scanExtendedFormula(body[at:], 0, 1, objects)
-		if !ok {
-			return nil, nil, false
-		}
-		finalFormula = append([]byte{}, body[at:at+size]...)
-		at += size
-		for id := range objects {
-			if !declaredObjects[id] {
+	accepted := map[[32]byte]bool{}
+	for _, entry := range entries {
+		for _, d := range entry.dependencies {
+			if !accepted[d.id] {
 				return nil, nil, false
 			}
 		}
-		switch rule {
-		case 11:
-			termObjects := map[[32]byte]bool{}
-			size, ok := scanExtendedTerm(body[at:], 0, termObjects)
-			if !ok {
+		if entry.kind == 1 {
+			tag, body, used, ok := node(entry.evidence)
+			if !ok || used != len(entry.evidence) {
 				return nil, nil, false
 			}
-			term := body[at : at+size]
-			at += size
-			if !bytes.Equal(finalFormula, encodeNode(3, append(append([]byte{}, term...), term...))) {
-				return nil, nil, false
-			}
-			for id := range termObjects {
-				if !declaredObjects[id] {
+			if tag == 0x33 {
+				formula, ok := checkProof(body)
+				if !ok || len(entry.dependencies) != 0 || !bytes.Equal(formula, entry.formula) {
 					return nil, nil, false
 				}
-			}
-		case 24:
-			id, ok := readID(body, &at)
-			if !ok || !declaredClaims[id] {
+			} else if tag == 0x32 {
+				established, ok := checkCorpusProof(entry.evidence, entries, indexes, accepted)
+				if !ok || !bytes.Equal(established, entry.content) {
+					return nil, nil, false
+				}
+			} else {
 				return nil, nil, false
 			}
-			dep := entries[indexes[id]]
-			if dep.kind != 1 || !bytes.Equal(finalFormula, dep.formula) {
+		} else {
+			cid, found := certifications[entry.id]
+			if !found || !accepted[cid] {
 				return nil, nil, false
 			}
-			usedClaims[id] = true
-		default:
-			return nil, nil, false
+			claim := entries[indexes[cid]]
+			exact, ok := exactUnique(entry.formula)
+			if !ok || claim.kind != 1 || !sameRefs(entry.dependencies, claim.dependencies) || !bytes.Equal(claim.formula, exact) {
+				return nil, nil, false
+			}
 		}
-		if at != len(body) {
-			return nil, nil, false
-		}
+		accepted[entry.id] = true
 	}
-	if proofOffset != len(proofPayload) || !bytes.Equal(finalFormula, claimFormula) || !sameIDSet(usedClaims, declaredClaims) {
-		return nil, nil, false
-	}
-	claimObjects := map[[32]byte]bool{}
-	_, ok = scanExtendedFormula(claimFormula, 0, 1, claimObjects)
-	if !ok || !sameIDSet(claimObjects, declaredObjects) {
+	candidate := append([]byte{}, p[offset:]...)
+	claimNode, ok := checkCorpusProof(candidate, entries, indexes, accepted)
+	if !ok {
 		return nil, nil, false
 	}
 	return claimNode, candidate, true

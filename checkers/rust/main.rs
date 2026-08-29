@@ -702,6 +702,7 @@ struct CorpusEntry {
     content: Vec<u8>,
     dependencies: Vec<(u8, [u8; 32])>,
     formula: Vec<u8>,
+    evidence: Option<Vec<u8>>,
 }
 
 fn take_id(data: &[u8], offset: &mut usize) -> Option<[u8; 32]> {
@@ -717,6 +718,50 @@ fn scan_extended_term(data: &[u8], scope: u32, objects: &mut HashSet<[u8; 32]>) 
         1 if payload.len() == 4 && u32::from_be_bytes(payload.try_into().ok()?) < scope => {}
         7 if payload.len() == 32 => {
             objects.insert(payload.try_into().ok()?);
+        }
+        _ => return None,
+    }
+    Some(used)
+}
+
+fn scan_extended_term_len(data: &[u8], scope: u32) -> Option<usize> {
+    let (tag, payload, used) = node(data)?;
+    match tag {
+        1 if payload.len() == 4 && u32::from_be_bytes(payload.try_into().ok()?) < scope => {
+            Some(used)
+        }
+        7 if payload.len() == 32 => Some(used),
+        _ => None,
+    }
+}
+
+fn scan_extended_formula_len(data: &[u8], scope: u32, level: u32) -> Option<usize> {
+    if level > MAX_FORMULA_DEPTH {
+        return None;
+    }
+    let (tag, payload, used) = node(data)?;
+    match tag {
+        2 | 3 => {
+            let a = scan_extended_term_len(payload, scope)?;
+            let b = scan_extended_term_len(&payload[a..], scope)?;
+            if a + b != payload.len() {
+                return None;
+            }
+        }
+        4 if payload.is_empty() => {}
+        5 => {
+            let a = scan_extended_formula_len(payload, scope, level + 1)?;
+            let b = scan_extended_formula_len(&payload[a..], scope, level + 1)?;
+            if a + b != payload.len() {
+                return None;
+            }
+        }
+        6 => {
+            if scan_extended_formula_len(payload, scope.checked_add(1)?, level + 1)?
+                != payload.len()
+            {
+                return None;
+            }
         }
         _ => return None,
     }
@@ -802,6 +847,9 @@ fn parse_content_node(data: &[u8]) -> Option<(u8, Vec<(u8, [u8; 32])>, Vec<u8>, 
     }
     let mut offset = 0;
     let count = take_u32(payload, &mut offset)? as usize;
+    if count > 4096 || count > payload.len().saturating_sub(offset) / 33 {
+        return None;
+    }
     let mut dependencies = Vec::with_capacity(count);
     let mut previous: Option<[u8; 33]> = None;
     for _ in 0..count {
@@ -860,6 +908,176 @@ fn has_cycle(
     false
 }
 
+struct ExtendedJudgment {
+    depth: u32,
+    context: Vec<Vec<u8>>,
+    conclusion: Vec<u8>,
+}
+
+fn scan_extended_judgment(data: &[u8]) -> Option<usize> {
+    let mut offset = 0;
+    let depth = take_u32(data, &mut offset)?;
+    let count = take_u32(data, &mut offset)? as usize;
+    if count > MAX_CONTEXT_SIZE {
+        return None;
+    }
+    for _ in 0..count {
+        offset = offset.checked_add(scan_extended_formula_len(data.get(offset..)?, depth, 1)?)?;
+        if offset > MAX_JUDGMENT_BYTES {
+            return None;
+        }
+    }
+    offset = offset.checked_add(scan_extended_formula_len(data.get(offset..)?, depth, 1)?)?;
+    Some(offset)
+}
+
+fn parse_extended_judgment(data: &[u8]) -> Option<(ExtendedJudgment, usize)> {
+    let mut offset = 0;
+    let depth = take_u32(data, &mut offset)?;
+    let count = take_u32(data, &mut offset)? as usize;
+    if count > MAX_CONTEXT_SIZE {
+        return None;
+    }
+    let mut context = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = scan_extended_formula_len(data.get(offset..)?, depth, 1)?;
+        context.push(data[offset..offset + n].to_vec());
+        offset += n;
+    }
+    let n = scan_extended_formula_len(data.get(offset..)?, depth, 1)?;
+    let conclusion = data[offset..offset + n].to_vec();
+    offset += n;
+    Some((
+        ExtendedJudgment {
+            depth,
+            context,
+            conclusion,
+        },
+        offset,
+    ))
+}
+
+fn check_corpus_proof(
+    proof: &[u8],
+    entries: &[CorpusEntry],
+    indexes: &HashMap<[u8; 32], usize>,
+    accepted: &HashSet<[u8; 32]>,
+) -> Option<Vec<u8>> {
+    let (tag, payload, used) = node(proof)?;
+    if tag != 0x32 || used != proof.len() || payload.first() != Some(&0x30) {
+        return None;
+    }
+    let (_, dependencies, claim_formula, claim_used) = parse_content_node(payload)?;
+    let claim_node = payload[..claim_used].to_vec();
+    let declared_claims: HashSet<_> = dependencies
+        .iter()
+        .filter_map(|(k, id)| (*k == 1).then_some(*id))
+        .collect();
+    let declared_objects: HashSet<_> = dependencies
+        .iter()
+        .filter_map(|(k, id)| (*k == 2).then_some(*id))
+        .collect();
+    for (kind, id) in &dependencies {
+        let dep = entries.get(*indexes.get(id)?)?;
+        if dep.kind != *kind || !accepted.contains(id) {
+            return None;
+        }
+    }
+    let mut offset = claim_used;
+    let count = take_u32(payload, &mut offset)?;
+    if count == 0 || count > MAX_TAPE_LENGTH {
+        return None;
+    }
+    let mut total = 0usize;
+    let mut used_claims = HashSet::new();
+    let mut final_judgment: Option<ExtendedJudgment> = None;
+    for _ in 0..count {
+        let (rule, body, n) = node(payload.get(offset..)?)?;
+        offset += n;
+        let prefix = scan_extended_judgment(body)?;
+        if prefix > MAX_JUDGMENT_BYTES {
+            return None;
+        }
+        total = total.checked_add(prefix)?;
+        if total > MAX_TAPE_JUDGMENT_BYTES {
+            return None;
+        }
+        let (judgment, mut at) = parse_extended_judgment(body)?;
+        if at != prefix {
+            return None;
+        }
+        let mut objects = HashSet::new();
+        for f in judgment
+            .context
+            .iter()
+            .chain(std::iter::once(&judgment.conclusion))
+        {
+            if scan_extended_formula(f, judgment.depth, 1, &mut objects)? != f.len() {
+                return None;
+            }
+        }
+        if !objects.is_subset(&declared_objects) {
+            return None;
+        }
+        match rule {
+            1 => {
+                let index = take_u32(body, &mut at)? as usize;
+                if judgment.context.get(index) != Some(&judgment.conclusion) {
+                    return None;
+                }
+            }
+            11 => {
+                let mut term_objects = HashSet::new();
+                let term_n =
+                    scan_extended_term(body.get(at..)?, judgment.depth, &mut term_objects)?;
+                let term = &body[at..at + term_n];
+                at += term_n;
+                let mut pair = term.to_vec();
+                pair.extend_from_slice(term);
+                if judgment.conclusion != encode_node(3, &pair)?
+                    || !term_objects.is_subset(&declared_objects)
+                {
+                    return None;
+                }
+            }
+            24 => {
+                if judgment.depth != 0 || !judgment.context.is_empty() {
+                    return None;
+                }
+                let id = take_id(body, &mut at)?;
+                if !declared_claims.contains(&id) || !accepted.contains(&id) {
+                    return None;
+                }
+                let dep = entries.get(*indexes.get(&id)?)?;
+                if dep.kind != 1 || judgment.conclusion != dep.formula {
+                    return None;
+                }
+                used_claims.insert(id);
+            }
+            _ => return None,
+        }
+        if at != body.len() {
+            return None;
+        }
+        final_judgment = Some(judgment);
+    }
+    let final_judgment = final_judgment?;
+    if offset != payload.len()
+        || final_judgment.depth != 0
+        || !final_judgment.context.is_empty()
+        || final_judgment.conclusion != claim_formula
+        || used_claims != declared_claims
+    {
+        return None;
+    }
+    let mut claim_objects = HashSet::new();
+    scan_extended_formula(&claim_formula, 0, 1, &mut claim_objects)?;
+    if claim_objects != declared_objects {
+        return None;
+    }
+    Some(claim_node)
+}
+
 fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if data.len() < 11
         || &data[..7] != b"WRCI\0\x01\x01"
@@ -870,7 +1088,7 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let payload = &data[11..];
     let mut offset = 0;
     let count = take_u32(payload, &mut offset)? as usize;
-    if count > 4096 {
+    if count > 4096 || count > payload.len().saturating_sub(offset) / 37 {
         return None;
     }
     let mut entries = Vec::with_capacity(count);
@@ -880,6 +1098,14 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         let (kind, dependencies, formula, used) = parse_content_node(payload.get(offset..)?)?;
         let content = payload[offset..offset + used].to_vec();
         offset += used;
+        let evidence = if kind == 1 {
+            let (_, _, n) = node(payload.get(offset..)?)?;
+            let value = payload[offset..offset + n].to_vec();
+            offset += n;
+            Some(value)
+        } else {
+            None
+        };
         if indexes.insert(declared, entries.len()).is_some() {
             return None;
         }
@@ -889,6 +1115,7 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
             content,
             dependencies,
             formula,
+            evidence,
         });
     }
     for entry in &entries {
@@ -920,11 +1147,14 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if certification_count > 4096 {
         return None;
     }
-    let mut certified = HashSet::new();
+    if certification_count > payload.len().saturating_sub(offset) / 64 {
+        return None;
+    }
+    let mut certifications = HashMap::new();
     for _ in 0..certification_count {
         let oid = take_id(payload, &mut offset)?;
         let cid = take_id(payload, &mut offset)?;
-        if !certified.insert(oid) {
+        if certifications.insert(oid, cid).is_some() {
             return None;
         }
         let object = entries.get(*indexes.get(&oid)?)?;
@@ -936,13 +1166,6 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         {
             return None;
         }
-    }
-    if entries
-        .iter()
-        .flat_map(|entry| entry.dependencies.iter())
-        .any(|(kind, id)| *kind == 2 && !certified.contains(id))
-    {
-        return None;
     }
     let names = take_u32(payload, &mut offset)? as usize;
     if names > 4096 {
@@ -960,93 +1183,50 @@ fn check_corpus_input(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
             return None;
         }
     }
-    let candidate = payload.get(offset..)?.to_vec();
-    let (tag, proof_payload, used) = node(&candidate)?;
-    if tag != 0x32 || used != candidate.len() {
-        return None;
-    }
-    let (_, dependencies, claim_formula, claim_used) = parse_content_node(proof_payload)?;
-    if proof_payload[0] != 0x30 {
-        return None;
-    }
-    let claim_node = proof_payload[..claim_used].to_vec();
-    for (kind, id) in &dependencies {
-        let dep = entries.get(*indexes.get(id)?)?;
-        if dep.kind != *kind || (*kind == 2 && !certified.contains(id)) {
+    let mut accepted = HashSet::new();
+    for entry in &entries {
+        if entry
+            .dependencies
+            .iter()
+            .any(|(_, id)| !accepted.contains(id))
+        {
             return None;
         }
-    }
-    let mut proof_offset = claim_used;
-    let step_count = take_u32(proof_payload, &mut proof_offset)?;
-    if step_count == 0 || step_count > MAX_TAPE_LENGTH {
-        return None;
-    }
-    let declared_claims: HashSet<_> = dependencies
-        .iter()
-        .filter_map(|(k, id)| (*k == 1).then_some(*id))
-        .collect();
-    let declared_objects: HashSet<_> = dependencies
-        .iter()
-        .filter_map(|(k, id)| (*k == 2).then_some(*id))
-        .collect();
-    let mut used_claims = HashSet::new();
-    let mut final_formula = Vec::new();
-    for _ in 0..step_count {
-        let (rule, body, step_used) = node(proof_payload.get(proof_offset..)?)?;
-        proof_offset += step_used;
-        let mut at = 0;
-        if take_u32(body, &mut at)? != 0 || take_u32(body, &mut at)? != 0 {
-            return None;
-        }
-        let mut objects = HashSet::new();
-        let n = scan_extended_formula(body.get(at..)?, 0, 1, &mut objects)?;
-        final_formula = body[at..at + n].to_vec();
-        at += n;
-        if !objects.is_subset(&declared_objects) {
-            return None;
-        }
-        match rule {
-            11 => {
-                let mut term_objects = HashSet::new();
-                let n = scan_extended_term(body.get(at..)?, 0, &mut term_objects)?;
-                let term = &body[at..at + n];
-                at += n;
-                let mut pair = term.to_vec();
-                pair.extend_from_slice(term);
-                if final_formula != encode_node(3, &pair)?
-                    || !term_objects.is_subset(&declared_objects)
+        if entry.kind == 1 {
+            let evidence = entry.evidence.as_ref()?;
+            let (tag, body, used) = node(evidence)?;
+            if used != evidence.len() {
+                return None;
+            }
+            if tag == 0x33 {
+                if !entry.dependencies.is_empty() || check_proof(body)? != entry.formula.as_slice()
                 {
                     return None;
                 }
-            }
-            24 => {
-                let id = take_id(body, &mut at)?;
-                if !declared_claims.contains(&id) {
+            } else if tag == 0x32 {
+                if check_corpus_proof(evidence, &entries, &indexes, &accepted)? != entry.content {
                     return None;
                 }
-                let dep = entries.get(*indexes.get(&id)?)?;
-                if dep.kind != 1 || final_formula != dep.formula {
-                    return None;
-                }
-                used_claims.insert(id);
+            } else {
+                return None;
             }
-            _ => return None,
+        } else {
+            let cid = certifications.get(&entry.id)?;
+            if !accepted.contains(cid) {
+                return None;
+            }
+            let claim = entries.get(*indexes.get(cid)?)?;
+            if claim.kind != 1
+                || entry.dependencies != claim.dependencies
+                || claim.formula != exact_unique(&entry.formula)?
+            {
+                return None;
+            }
         }
-        if at != body.len() {
-            return None;
-        }
+        accepted.insert(entry.id);
     }
-    if proof_offset != proof_payload.len()
-        || final_formula != claim_formula
-        || used_claims != declared_claims
-    {
-        return None;
-    }
-    let mut claim_objects = HashSet::new();
-    scan_extended_formula(&claim_formula, 0, 1, &mut claim_objects)?;
-    if claim_objects != declared_objects {
-        return None;
-    }
+    let candidate = payload.get(offset..)?.to_vec();
+    let claim_node = check_corpus_proof(&candidate, &entries, &indexes, &accepted)?;
     Some((claim_node, candidate))
 }
 

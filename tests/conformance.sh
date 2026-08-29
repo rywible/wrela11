@@ -116,7 +116,9 @@ done < "$reuse_vector_dir/manifest.tsv"
 
 printf '%s\n' 'conformance: accepted Claims are reusable by canonical dependency identity'
 printf '%s\n' 'conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim'
+printf '%s\n' 'conformance: raw Claims and unproved uniqueness Claims cannot enter the available view'
 printf '%s\n' 'conformance: dependency cycles, kinds, availability, and declarations reject'
+printf '%s\n' 'conformance: corpus dependency counts and judgment budgets reject before allocation'
 printf '%s\n' 'conformance: names do not affect Formal Object, Claim, or Proof identity'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do

@@ -277,15 +277,16 @@ Object identity is
 
 The corpus-aware checking input has marker `WRCI`, version `00 01`, node tag
 `01`, and the ordinary exact remaining-byte length. It is a checking request,
-not a Formal Corpus node. Its available-node view represents content already
-accepted unanimously; validating a candidate against that view does not admit
-the view or candidate. Corpus Admission and persistence remain separate.
+not a Formal Corpus node. Each Required Checker independently validates every
+establishing Proof in its staged available-node view before the candidate may
+reuse that content. Successful process results establish validity for this
+request but do not perform durable Corpus Admission or persistence.
 
 Its payload is:
 
 ```text
 available_count:u32
-  || (declared_identity:32 || available_node) * available_count
+  || available_entry * available_count
 certification_count:u32
   || (derived_object_identity:32 || uniqueness_claim_identity:32) * certification_count
 name_binding_count:u32
@@ -293,11 +294,27 @@ name_binding_count:u32
 candidate_proof_node
 ```
 
-Counts greater than 4,096 REJECT. Declared identities MUST equal the identity
+An `available_entry` is `declared_identity:32 || available_node`, followed for
+a Claim by one establishing-evidence node. Evidence tag `33` contains a
+complete canonical bare `WRPF` and is permitted only for a dependency-free
+Claim whose formula is that Proof's conclusion. Evidence tag `32` is a Corpus
+Proof and MUST establish the exact Claim node, including dependencies, against
+only earlier validated entries. Derived Object entries carry no evidence node;
+their evidence is the validated exact uniqueness Claim named by their
+certification entry. Unknown, missing, malformed, formula-mismatched, or
+dependency-mismatched evidence REJECTS. Correct hashes never substitute for
+Proof evidence.
+
+Available, certification, name, and node dependency counts greater than 4,096
+REJECT. Before allocating from a count, a Checker MUST also prove the remaining
+payload can contain the count's minimum fixed-width entries. In particular, a
+node dependency count is checked against `remaining_bytes / 33` before any
+count-derived allocation. Declared identities MUST equal the identity
 calculated from their node and MUST be unique. Every reference MUST resolve to
 an available node of the declared kind. The dependency graph MUST be acyclic.
 Cycles REJECT before content-identity validation so a hostile mutually
-referential view still rejects deterministically.
+referential view still rejects deterministically. Entries MUST appear in
+dependency order; later entries cannot establish earlier ones.
 
 A dependency reference is `kind:u8 || identity:32`, where kind `01` is Claim
 and kind `02` is Derived Object. Lists are strictly increasing by all 33 bytes;
@@ -324,9 +341,10 @@ kind, or undeclared object REJECTS.
 For characterization `P(x)`, the certification Claim is the exact primitive
 encoding of `exists x. (P(x) and forall y. (P(y) -> y = x))`. The exact
 characterization bytes re-embedded beneath the `y` binder have their open slot
-zero denote `y`. A certification entry
-is usable only when both referenced nodes are available, their dependency
-lists are identical, and the Claim formula equals that exact construction.
+zero denote `y`. A certification entry is usable only when both referenced
+nodes are available, their dependency lists are identical, the Claim formula
+equals that exact construction, and the Claim's establishing Proof has already
+validated in the same request.
 No label, similar characterization, existence-only Claim, or unavailable
 Claim certifies an object.
 
@@ -336,9 +354,16 @@ exactly that available Claim's formula. The reference MUST be declared as a
 Claim dependency of the candidate Claim. Every declared Claim dependency MUST
 be used by a tag-24 step; undeclared dependency assumptions and unused
 declarations REJECT. In this first conservative-extension slice, corpus-aware
-tapes admit tag `11` (equality reflexivity, including certified Derived Object
-terms) and tag `24`; all other tags REJECT in `WRCI`. Bare `WRPF` tapes retain
-the complete foundation rule inventory above.
+tapes admit tag `01` (assumption), tag `11` (equality reflexivity, including
+certified Derived Object terms), and tag `24`; all other tags REJECT in `WRCI`.
+Tag `01` retains the ordinary exact context rule. Bare `WRPF` tapes retain the
+complete foundation rule inventory above.
+
+Every Corpus Proof step uses the same 65,536-byte per-judgment-prefix and
+524,288-byte cumulative judgment-prefix limits as a bare Proof. Each prefix is
+scanned and both limits are enforced before constructing its formula context
+or object-reference set. The ordinary context, formula-depth, tape-length, and
+complete-input limits also apply.
 
 Name Bindings are checked only for valid UTF-8 and an available target of the
 declared kind. Their bytes and count are outside every Formal Object, Claim,

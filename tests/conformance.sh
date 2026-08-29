@@ -9,6 +9,8 @@ vector_dir="$build_dir/f0-02-vectors"
 python3 "$repo/tests/generate-f0-02-vectors.py" "$vector_dir"
 foundation_vector_dir="$build_dir/f0-03-vectors"
 python3 "$repo/tests/generate-f0-03-vectors.py" "$foundation_vector_dir"
+reuse_vector_dir="$build_dir/f0-04-vectors"
+python3 "$repo/tests/generate-f0-04-vectors.py" "$reuse_vector_dir"
 
 assert_acceptance_agreement() {
   proof=$1
@@ -100,6 +102,22 @@ printf '%s\n' 'conformance: Foundation Root manifest is immutable and identical'
 printf '%s\n' 'conformance: Replacement requires z=y and rejects z=x'
 printf '%s\n' 'conformance: nested schema binders reject naive capture'
 printf '%s\n' 'conformance: structurally valid axiom-set manifest changes reject'
+
+while IFS="	" read -r disposition label vector expected; do
+  case "$disposition" in
+    accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
+    reject)
+      assert_rejects "$rust_checker" "$vector" "$label"
+      assert_rejects "$go_checker" "$vector" "$label"
+      ;;
+    *) printf 'unknown reuse vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
+  esac
+done < "$reuse_vector_dir/manifest.tsv"
+
+printf '%s\n' 'conformance: accepted Claims are reusable by canonical dependency identity'
+printf '%s\n' 'conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim'
+printf '%s\n' 'conformance: dependency cycles, kinds, availability, and declarations reject'
+printf '%s\n' 'conformance: names do not affect Formal Object, Claim, or Proof identity'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

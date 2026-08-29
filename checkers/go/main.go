@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"unicode/utf8"
 )
 
 const maxProofBytes = 1 << 20
@@ -772,6 +773,425 @@ func checkProof(data []byte) ([]byte, bool) {
 	return claim, true
 }
 
+type corpusRef struct {
+	kind byte
+	id   [32]byte
+}
+type corpusEntry struct {
+	id               [32]byte
+	kind             byte
+	content, formula []byte
+	dependencies     []corpusRef
+}
+
+func readID(data []byte, offset *int) ([32]byte, bool) {
+	var id [32]byte
+	if *offset > len(data)-32 {
+		return id, false
+	}
+	copy(id[:], data[*offset:*offset+32])
+	*offset += 32
+	return id, true
+}
+
+func scanExtendedTerm(data []byte, scope uint32, objects map[[32]byte]bool) (int, bool) {
+	tag, p, used, ok := node(data)
+	if !ok {
+		return 0, false
+	}
+	switch tag {
+	case 1:
+		if len(p) != 4 || binary.BigEndian.Uint32(p) >= scope {
+			return 0, false
+		}
+	case 7:
+		if len(p) != 32 {
+			return 0, false
+		}
+		var id [32]byte
+		copy(id[:], p)
+		objects[id] = true
+	default:
+		return 0, false
+	}
+	return used, true
+}
+
+func scanExtendedFormula(data []byte, scope uint32, level int, objects map[[32]byte]bool) (int, bool) {
+	if level > maxFormulaDepth {
+		return 0, false
+	}
+	tag, p, used, ok := node(data)
+	if !ok {
+		return 0, false
+	}
+	switch tag {
+	case 2, 3:
+		a, ok := scanExtendedTerm(p, scope, objects)
+		if !ok {
+			return 0, false
+		}
+		b, ok := scanExtendedTerm(p[a:], scope, objects)
+		if !ok || a+b != len(p) {
+			return 0, false
+		}
+	case 4:
+		if len(p) != 0 {
+			return 0, false
+		}
+	case 5:
+		a, ok := scanExtendedFormula(p, scope, level+1, objects)
+		if !ok {
+			return 0, false
+		}
+		b, ok := scanExtendedFormula(p[a:], scope, level+1, objects)
+		if !ok || a+b != len(p) {
+			return 0, false
+		}
+	case 6:
+		if scope == ^uint32(0) {
+			return 0, false
+		}
+		n, ok := scanExtendedFormula(p, scope+1, level+1, objects)
+		if !ok || n != len(p) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return used, true
+}
+
+func exactUnique(characterization []byte) ([]byte, bool) {
+	v := func(i uint32) []byte { p := make([]byte, 4); binary.BigEndian.PutUint32(p, i); return encodeNode(1, p) }
+	equality := encodeNode(3, append(v(0), v(1)...))
+	uniqueness := encodeNode(6, encodeNode(5, append(append([]byte{}, characterization...), equality...)))
+	f := encodeNode(4, nil)
+	negUniqueness := encodeNode(5, append(uniqueness, f...))
+	inner := encodeNode(5, append(append([]byte{}, characterization...), negUniqueness...))
+	conjunction := encodeNode(5, append(inner, f...))
+	negConjunction := encodeNode(5, append(conjunction, f...))
+	universal := encodeNode(6, negConjunction)
+	return encodeNode(5, append(universal, f...)), true
+}
+
+func parseContentNode(data []byte) (byte, []corpusRef, []byte, int, bool) {
+	tag, p, used, ok := node(data)
+	if !ok || (tag != 0x30 && tag != 0x31) {
+		return 0, nil, nil, 0, false
+	}
+	offset := 0
+	count, ok := readU32(p, &offset)
+	if !ok {
+		return 0, nil, nil, 0, false
+	}
+	deps := make([]corpusRef, 0, count)
+	var previous [33]byte
+	havePrevious := false
+	for n := uint32(0); n < count; n++ {
+		if offset >= len(p) {
+			return 0, nil, nil, 0, false
+		}
+		kind := p[offset]
+		offset++
+		if kind != 1 && kind != 2 {
+			return 0, nil, nil, 0, false
+		}
+		id, ok := readID(p, &offset)
+		if !ok {
+			return 0, nil, nil, 0, false
+		}
+		var key [33]byte
+		key[0] = kind
+		copy(key[1:], id[:])
+		if havePrevious && bytes.Compare(previous[:], key[:]) >= 0 {
+			return 0, nil, nil, 0, false
+		}
+		previous = key
+		havePrevious = true
+		deps = append(deps, corpusRef{kind, id})
+	}
+	formula := append([]byte{}, p[offset:]...)
+	scope := uint32(0)
+	kind := byte(1)
+	if tag == 0x31 {
+		scope = 1
+		kind = 2
+	}
+	objects := map[[32]byte]bool{}
+	n, ok := scanExtendedFormula(formula, scope, 1, objects)
+	if !ok || n != len(formula) {
+		return 0, nil, nil, 0, false
+	}
+	declared := map[[32]byte]bool{}
+	for _, d := range deps {
+		if d.kind == 2 {
+			declared[d.id] = true
+		}
+	}
+	if !sameIDSet(objects, declared) {
+		return 0, nil, nil, 0, false
+	}
+	return kind, deps, formula, used, true
+}
+
+func sameIDSet(a, b map[[32]byte]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id := range a {
+		if !b[id] {
+			return false
+		}
+	}
+	return true
+}
+func sameRefs(a, b []corpusRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func checkCorpusInput(data []byte) ([]byte, []byte, bool) {
+	if len(data) < 11 || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) || int(binary.BigEndian.Uint32(data[7:11])) != len(data)-11 {
+		return nil, nil, false
+	}
+	p := data[11:]
+	offset := 0
+	count, ok := readU32(p, &offset)
+	if !ok || count > 4096 {
+		return nil, nil, false
+	}
+	entries := make([]corpusEntry, 0, count)
+	indexes := map[[32]byte]int{}
+	for n := uint32(0); n < count; n++ {
+		declared, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		kind, deps, formula, used, ok := parseContentNode(p[offset:])
+		if !ok {
+			return nil, nil, false
+		}
+		content := append([]byte{}, p[offset:offset+used]...)
+		offset += used
+		if _, found := indexes[declared]; found {
+			return nil, nil, false
+		}
+		indexes[declared] = len(entries)
+		entries = append(entries, corpusEntry{declared, kind, content, formula, deps})
+	}
+	for _, e := range entries {
+		for _, d := range e.dependencies {
+			at, found := indexes[d.id]
+			if !found || entries[at].kind != d.kind {
+				return nil, nil, false
+			}
+		}
+	}
+	states := make([]byte, len(entries))
+	var visit func(int) bool
+	visit = func(at int) bool {
+		if states[at] == 1 {
+			return true
+		}
+		if states[at] == 2 {
+			return false
+		}
+		states[at] = 1
+		for _, d := range entries[at].dependencies {
+			if visit(indexes[d.id]) {
+				return true
+			}
+		}
+		states[at] = 2
+		return false
+	}
+	for at := range entries {
+		if visit(at) {
+			return nil, nil, false
+		}
+	}
+	for _, e := range entries {
+		domain := "WRELA-CLAIM-ID-V1"
+		if e.kind == 2 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1"
+		}
+		h := sha256.Sum256(append(append([]byte(domain), 0), e.content...))
+		if h != e.id {
+			return nil, nil, false
+		}
+	}
+	certCount, ok := readU32(p, &offset)
+	if !ok || certCount > 4096 {
+		return nil, nil, false
+	}
+	certified := map[[32]byte]bool{}
+	for n := uint32(0); n < certCount; n++ {
+		oid, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		cid, ok := readID(p, &offset)
+		if !ok || certified[oid] {
+			return nil, nil, false
+		}
+		oi, ofound := indexes[oid]
+		ci, cfound := indexes[cid]
+		if !ofound || !cfound {
+			return nil, nil, false
+		}
+		object, claim := entries[oi], entries[ci]
+		exact, ok := exactUnique(object.formula)
+		if !ok || object.kind != 2 || claim.kind != 1 || !sameRefs(object.dependencies, claim.dependencies) || !bytes.Equal(claim.formula, exact) {
+			return nil, nil, false
+		}
+		certified[oid] = true
+	}
+	for _, entry := range entries {
+		for _, d := range entry.dependencies {
+			if d.kind == 2 && !certified[d.id] {
+				return nil, nil, false
+			}
+		}
+	}
+	nameCount, ok := readU32(p, &offset)
+	if !ok || nameCount > 4096 {
+		return nil, nil, false
+	}
+	for n := uint32(0); n < nameCount; n++ {
+		length, ok := readU32(p, &offset)
+		if !ok || uint64(offset)+uint64(length) > uint64(len(p)) {
+			return nil, nil, false
+		}
+		if !utf8.Valid(p[offset : offset+int(length)]) {
+			return nil, nil, false
+		}
+		offset += int(length)
+		if offset >= len(p) {
+			return nil, nil, false
+		}
+		kind := p[offset]
+		offset++
+		id, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		at, found := indexes[id]
+		if !found || entries[at].kind != kind {
+			return nil, nil, false
+		}
+	}
+	candidate := append([]byte{}, p[offset:]...)
+	tag, proofPayload, used, ok := node(candidate)
+	if !ok || tag != 0x32 || used != len(candidate) {
+		return nil, nil, false
+	}
+	if len(proofPayload) == 0 || proofPayload[0] != 0x30 {
+		return nil, nil, false
+	}
+	_, deps, claimFormula, claimUsed, ok := parseContentNode(proofPayload)
+	if !ok {
+		return nil, nil, false
+	}
+	claimNode := append([]byte{}, proofPayload[:claimUsed]...)
+	declaredClaims, declaredObjects := map[[32]byte]bool{}, map[[32]byte]bool{}
+	for _, d := range deps {
+		at, found := indexes[d.id]
+		if !found || entries[at].kind != d.kind || (d.kind == 2 && !certified[d.id]) {
+			return nil, nil, false
+		}
+		if d.kind == 1 {
+			declaredClaims[d.id] = true
+		} else {
+			declaredObjects[d.id] = true
+		}
+	}
+	proofOffset := claimUsed
+	stepCount, ok := readU32(proofPayload, &proofOffset)
+	if !ok || stepCount == 0 || stepCount > maxTapeLength {
+		return nil, nil, false
+	}
+	usedClaims := map[[32]byte]bool{}
+	var finalFormula []byte
+	for n := uint32(0); n < stepCount; n++ {
+		rule, body, stepUsed, ok := node(proofPayload[proofOffset:])
+		if !ok {
+			return nil, nil, false
+		}
+		proofOffset += stepUsed
+		at := 0
+		depth, ok := readU32(body, &at)
+		if !ok || depth != 0 {
+			return nil, nil, false
+		}
+		assumptions, ok := readU32(body, &at)
+		if !ok || assumptions != 0 {
+			return nil, nil, false
+		}
+		objects := map[[32]byte]bool{}
+		size, ok := scanExtendedFormula(body[at:], 0, 1, objects)
+		if !ok {
+			return nil, nil, false
+		}
+		finalFormula = append([]byte{}, body[at:at+size]...)
+		at += size
+		for id := range objects {
+			if !declaredObjects[id] {
+				return nil, nil, false
+			}
+		}
+		switch rule {
+		case 11:
+			termObjects := map[[32]byte]bool{}
+			size, ok := scanExtendedTerm(body[at:], 0, termObjects)
+			if !ok {
+				return nil, nil, false
+			}
+			term := body[at : at+size]
+			at += size
+			if !bytes.Equal(finalFormula, encodeNode(3, append(append([]byte{}, term...), term...))) {
+				return nil, nil, false
+			}
+			for id := range termObjects {
+				if !declaredObjects[id] {
+					return nil, nil, false
+				}
+			}
+		case 24:
+			id, ok := readID(body, &at)
+			if !ok || !declaredClaims[id] {
+				return nil, nil, false
+			}
+			dep := entries[indexes[id]]
+			if dep.kind != 1 || !bytes.Equal(finalFormula, dep.formula) {
+				return nil, nil, false
+			}
+			usedClaims[id] = true
+		default:
+			return nil, nil, false
+		}
+		if at != len(body) {
+			return nil, nil, false
+		}
+	}
+	if proofOffset != len(proofPayload) || !bytes.Equal(finalFormula, claimFormula) || !sameIDSet(usedClaims, declaredClaims) {
+		return nil, nil, false
+	}
+	claimObjects := map[[32]byte]bool{}
+	_, ok = scanExtendedFormula(claimFormula, 0, 1, claimObjects)
+	if !ok || !sameIDSet(claimObjects, declaredObjects) {
+		return nil, nil, false
+	}
+	return claimNode, candidate, true
+}
+
 func identity(domain string, content []byte) string {
 	h := sha256.New()
 	h.Write([]byte(domain))
@@ -798,6 +1218,14 @@ func main() {
 			reject()
 		}
 		fmt.Printf("FOUNDATION root=%s\n", identity("WRELA-FOUNDATION-ROOT-V1", b))
+		return
+	}
+	if bytes.HasPrefix(b, []byte{'W', 'R', 'C', 'I'}) {
+		claim, proof, ok := checkCorpusInput(b)
+		if !ok {
+			reject()
+		}
+		fmt.Printf("ACCEPT claim=%s proof=%s\n", identity("WRELA-CLAIM-ID-V1", claim), identity("WRELA-PROOF-ID-V1", proof))
 		return
 	}
 	claim, ok := checkProof(b)

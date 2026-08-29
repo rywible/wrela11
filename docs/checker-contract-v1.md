@@ -268,6 +268,92 @@ hex digits:
 Claim identity is independent of Proof and admission order. Proof identity
 commits to exact canonical Proof bytes. Names and diagnostics are not inputs.
 
+For corpus-aware nodes below, the same domains apply to the complete canonical
+Claim and Proof nodes rather than to an enclosing checking input. A Derived
+Object identity is
+`SHA256(ASCII("WRELA-FORMAL-OBJECT-ID-V1") || 00 || complete_derived_object_node)`.
+
+## Reusable corpus content
+
+The corpus-aware checking input has marker `WRCI`, version `00 01`, node tag
+`01`, and the ordinary exact remaining-byte length. It is a checking request,
+not a Formal Corpus node. Its available-node view represents content already
+accepted unanimously; validating a candidate against that view does not admit
+the view or candidate. Corpus Admission and persistence remain separate.
+
+Its payload is:
+
+```text
+available_count:u32
+  || (declared_identity:32 || available_node) * available_count
+certification_count:u32
+  || (derived_object_identity:32 || uniqueness_claim_identity:32) * certification_count
+name_binding_count:u32
+  || (name_length:u32 || UTF-8 name || target_kind:u8 || target_identity:32) * name_binding_count
+candidate_proof_node
+```
+
+Counts greater than 4,096 REJECT. Declared identities MUST equal the identity
+calculated from their node and MUST be unique. Every reference MUST resolve to
+an available node of the declared kind. The dependency graph MUST be acyclic.
+Cycles REJECT before content-identity validation so a hostile mutually
+referential view still rejects deterministically.
+
+A dependency reference is `kind:u8 || identity:32`, where kind `01` is Claim
+and kind `02` is Derived Object. Lists are strictly increasing by all 33 bytes;
+duplicates and alternate orderings REJECT. Canonical nodes are:
+
+```text
+Claim (tag 30): dependency_count:u32 || dependencies* || closed_formula
+Derived Object (tag 31): dependency_count:u32 || dependencies* || characterization
+Corpus Proof (tag 32): claim_node || step_count:u32 || steps*
+```
+
+The Derived Object characterization is scoped at depth one: variable zero is
+the prospective object. Its identity commits to the exact characterization
+and every declared dependency, but not to a Proof or Name Binding. A Claim
+identity likewise commits to its exact formula and declared dependencies.
+
+Term tag `07` is a compact Derived Object reference with an exact 32-byte
+Formal Object identity payload. It is not a new foundational term constructor:
+it is available only inside a corpus-aware conservative extension. Every
+object reference appearing in a Claim or Derived Object MUST occur exactly
+once in that node's declared object dependencies. A missing object, wrong
+kind, or undeclared object REJECTS.
+
+For characterization `P(x)`, the certification Claim is the exact primitive
+encoding of `exists x. (P(x) and forall y. (P(y) -> y = x))`. The exact
+characterization bytes re-embedded beneath the `y` binder have their open slot
+zero denote `y`. A certification entry
+is usable only when both referenced nodes are available, their dependency
+lists are identical, and the Claim formula equals that exact construction.
+No label, similar characterization, existence-only Claim, or unavailable
+Claim certifies an object.
+
+Corpus Proof rule tag `24` is accepted only at depth zero with an empty
+context. Its sole argument is a 32-byte Claim identity, and it concludes
+exactly that available Claim's formula. The reference MUST be declared as a
+Claim dependency of the candidate Claim. Every declared Claim dependency MUST
+be used by a tag-24 step; undeclared dependency assumptions and unused
+declarations REJECT. In this first conservative-extension slice, corpus-aware
+tapes admit tag `11` (equality reflexivity, including certified Derived Object
+terms) and tag `24`; all other tags REJECT in `WRCI`. Bare `WRPF` tapes retain
+the complete foundation rule inventory above.
+
+Name Bindings are checked only for valid UTF-8 and an available target of the
+declared kind. Their bytes and count are outside every Formal Object, Claim,
+and Proof node, so changing, adding, removing, or reordering them cannot change
+any of those identities.
+
+The worked vectors use the empty-set characterization. Their independently
+fixed identities are:
+
+| Content | Identity |
+| --- | --- |
+| Reused base Claim | `fed40025d74a3174b4d1a13a70c7a75b6f67e75264e24e441c8c855a3eff31e1` |
+| Empty-set exact existence-and-uniqueness Claim | `100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f` |
+| Empty-set Derived Object | `6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032` |
+
 ## Canonical golden Proof
 
 This uninterrupted hexadecimal Proof proves `forall x. x = x` using equality

@@ -36,6 +36,161 @@ enum Formula {
     Forall(Box<Formula>),
 }
 
+fn v(i: u32) -> Term {
+    Term(i)
+}
+fn mem(a: u32, b: u32) -> Formula {
+    Formula::Member(v(a), v(b))
+}
+fn eq(a: u32, b: u32) -> Formula {
+    Formula::Equal(v(a), v(b))
+}
+fn imp(a: Formula, b: Formula) -> Formula {
+    Formula::Implies(Box::new(a), Box::new(b))
+}
+fn all(a: Formula) -> Formula {
+    Formula::Forall(Box::new(a))
+}
+fn neg(a: Formula) -> Formula {
+    imp(a, Formula::False)
+}
+fn conj(a: Formula, b: Formula) -> Formula {
+    neg(imp(a, neg(b)))
+}
+fn disj(a: Formula, b: Formula) -> Formula {
+    imp(neg(a), b)
+}
+fn iff(a: Formula, b: Formula) -> Formula {
+    conj(imp(a.clone(), b.clone()), imp(b, a))
+}
+fn exists(a: Formula) -> Formula {
+    neg(all(neg(a)))
+}
+
+fn zf_axioms() -> Vec<Formula> {
+    let ext = all(all(imp(all(iff(mem(0, 2), mem(0, 1))), eq(1, 0))));
+    let empty = exists(all(neg(mem(0, 1))));
+    let pair = all(all(exists(all(iff(mem(0, 1), disj(eq(0, 3), eq(0, 2)))))));
+    let union = all(exists(all(iff(
+        mem(0, 1),
+        exists(conj(mem(0, 3), mem(1, 0))),
+    ))));
+    let power = all(exists(all(iff(mem(0, 1), all(imp(mem(0, 1), mem(0, 3)))))));
+    let empty_member = exists(conj(mem(0, 1), all(neg(mem(0, 1)))));
+    let successor = exists(conj(
+        mem(0, 2),
+        all(iff(mem(0, 1), disj(mem(0, 2), eq(0, 2)))),
+    ));
+    let infinity = exists(conj(empty_member, all(imp(mem(0, 1), successor))));
+    let foundation = all(imp(
+        exists(mem(0, 1)),
+        exists(conj(mem(0, 1), all(imp(mem(0, 2), neg(mem(0, 1)))))),
+    ));
+    vec![ext, empty, pair, union, power, infinity, foundation]
+}
+
+fn encode_term(t: &Term) -> Vec<u8> {
+    let mut p = t.0.to_be_bytes().to_vec();
+    let mut out = vec![1];
+    out.extend_from_slice(&(p.len() as u32).to_be_bytes());
+    out.append(&mut p);
+    out
+}
+fn encode_formula(f: &Formula) -> Vec<u8> {
+    let (tag, mut p) = match f {
+        Formula::Member(a, b) => (2, {
+            let mut x = encode_term(a);
+            x.extend(encode_term(b));
+            x
+        }),
+        Formula::Equal(a, b) => (3, {
+            let mut x = encode_term(a);
+            x.extend(encode_term(b));
+            x
+        }),
+        Formula::False => (4, vec![]),
+        Formula::Implies(a, b) => (5, {
+            let mut x = encode_formula(a);
+            x.extend(encode_formula(b));
+            x
+        }),
+        Formula::Forall(a) => (6, encode_formula(a)),
+    };
+    let mut out = vec![tag];
+    out.extend_from_slice(&(p.len() as u32).to_be_bytes());
+    out.append(&mut p);
+    out
+}
+
+fn foundation_manifest() -> Vec<u8> {
+    let mut p = vec![0, 1, 6, 1, 2, 3, 4, 5, 6, 14];
+    p.extend(1u8..=14);
+    let axioms = zf_axioms();
+    p.push(axioms.len() as u8);
+    for (tag, axiom) in (15u8..=21).zip(axioms.iter()) {
+        p.push(tag);
+        p.extend(encode_formula(axiom));
+    }
+    p.extend([2, 22, 23]);
+    let mut out = b"WRFM\0\x01\x01".to_vec();
+    out.extend_from_slice(&(p.len() as u32).to_be_bytes());
+    out.extend(p);
+    out
+}
+
+fn instantiate(f: &Formula, slots: &[u32], binders: u32) -> Option<Formula> {
+    let rt = |t: &Term| -> Option<Term> {
+        if t.0 < binders {
+            Some(t.clone())
+        } else {
+            Some(Term(
+                slots.get((t.0 - binders) as usize)?.checked_add(binders)?,
+            ))
+        }
+    };
+    Some(match f {
+        Formula::Member(a, b) => Formula::Member(rt(a)?, rt(b)?),
+        Formula::Equal(a, b) => Formula::Equal(rt(a)?, rt(b)?),
+        Formula::False => Formula::False,
+        Formula::Implies(a, b) => imp(
+            instantiate(a, slots, binders)?,
+            instantiate(b, slots, binders)?,
+        ),
+        Formula::Forall(a) => all(instantiate(a, slots, binders.checked_add(1)?)?),
+    })
+}
+
+fn universal_close(mut f: Formula, n: u32) -> Formula {
+    for _ in 0..n {
+        f = all(f);
+    }
+    f
+}
+fn separation_instance(template: &Formula, parameters: u32) -> Option<Formula> {
+    let mut slots = vec![0];
+    slots.extend((0..parameters).map(|i| i + 3));
+    let pred = instantiate(template, &slots, 0)?;
+    Some(universal_close(
+        all(exists(all(iff(mem(0, 1), conj(mem(0, 2), pred))))),
+        parameters,
+    ))
+}
+fn replacement_instance(template: &Formula, parameters: u32) -> Option<Formula> {
+    let mut xy = vec![0, 1];
+    xy.extend((0..parameters).map(|i| i + 3));
+    let mut xz = vec![0, 2];
+    xz.extend((0..parameters).map(|i| i + 4));
+    let mut image_slots = vec![1, 0];
+    image_slots.extend((0..parameters).map(|i| i + 4));
+    let phi_xy = instantiate(template, &xy, 0)?;
+    let phi_xz = instantiate(template, &xz, 0)?;
+    let unique = all(imp(phi_xz, eq(0, 2)));
+    let functional = all(imp(mem(0, 1), exists(conj(phi_xy, unique))));
+    let image = exists(conj(mem(0, 3), instantiate(template, &image_slots, 0)?));
+    let result = exists(all(iff(mem(0, 1), image)));
+    Some(universal_close(all(imp(functional, result)), parameters))
+}
+
 fn parse_term(data: &[u8], scope: u32) -> Option<(Term, usize)> {
     let (tag, payload, used) = node(data)?;
     if tag != 1 || payload.len() != 4 {
@@ -59,7 +214,11 @@ fn parse_formula(data: &[u8], scope: u32, level: u32) -> Option<(Formula, usize)
             if left_used + right_used != payload.len() {
                 return None;
             }
-            if tag == 2 { Formula::Member(left, right) } else { Formula::Equal(left, right) }
+            if tag == 2 {
+                Formula::Member(left, right)
+            } else {
+                Formula::Equal(left, right)
+            }
         }
         4 if payload.is_empty() => Formula::False,
         5 => {
@@ -73,7 +232,9 @@ fn parse_formula(data: &[u8], scope: u32, level: u32) -> Option<(Formula, usize)
         6 => {
             let inner_scope = scope.checked_add(1)?;
             let (body, body_used) = parse_formula(payload, inner_scope, level + 1)?;
-            if body_used != payload.len() { return None; }
+            if body_used != payload.len() {
+                return None;
+            }
             Formula::Forall(Box::new(body))
         }
         _ => return None,
@@ -83,28 +244,38 @@ fn parse_formula(data: &[u8], scope: u32, level: u32) -> Option<(Formula, usize)
 
 fn scan_term(data: &[u8], scope: u32) -> Option<usize> {
     let (tag, payload, used) = node(data)?;
-    if tag != 1 || payload.len() != 4 { return None; }
+    if tag != 1 || payload.len() != 4 {
+        return None;
+    }
     (u32::from_be_bytes(payload.try_into().ok()?) < scope).then_some(used)
 }
 
 fn scan_formula(data: &[u8], scope: u32, level: u32) -> Option<usize> {
-    if level > MAX_FORMULA_DEPTH { return None; }
+    if level > MAX_FORMULA_DEPTH {
+        return None;
+    }
     let (tag, payload, used) = node(data)?;
     match tag {
         2 | 3 => {
             let left = scan_term(payload, scope)?;
             let right = scan_term(&payload[left..], scope)?;
-            if left + right != payload.len() { return None; }
+            if left + right != payload.len() {
+                return None;
+            }
         }
         4 if payload.is_empty() => {}
         5 => {
             let left = scan_formula(payload, scope, level + 1)?;
             let right = scan_formula(&payload[left..], scope, level + 1)?;
-            if left + right != payload.len() { return None; }
+            if left + right != payload.len() {
+                return None;
+            }
         }
         6 => {
             let inner_scope = scope.checked_add(1)?;
-            if scan_formula(payload, inner_scope, level + 1)? != payload.len() { return None; }
+            if scan_formula(payload, inner_scope, level + 1)? != payload.len() {
+                return None;
+            }
         }
         _ => return None,
     }
@@ -133,7 +304,9 @@ fn parse_judgment(data: &[u8]) -> Option<(Judgment, usize)> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
     let count = take_u32(data, &mut offset)? as usize;
-    if count > MAX_CONTEXT_SIZE { return None; }
+    if count > MAX_CONTEXT_SIZE {
+        return None;
+    }
     let mut context = Vec::with_capacity(count);
     for _ in 0..count {
         let (formula, used) = parse_formula(&data[offset..], depth, 1)?;
@@ -142,33 +315,59 @@ fn parse_judgment(data: &[u8]) -> Option<(Judgment, usize)> {
     }
     let (conclusion, used) = parse_formula(&data[offset..], depth, 1)?;
     offset = offset.checked_add(used)?;
-    Some((Judgment { depth, context, conclusion }, offset))
+    Some((
+        Judgment {
+            depth,
+            context,
+            conclusion,
+        },
+        offset,
+    ))
 }
 
 fn scan_judgment(data: &[u8]) -> Option<usize> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
     let count = take_u32(data, &mut offset)? as usize;
-    if count > MAX_CONTEXT_SIZE { return None; }
+    if count > MAX_CONTEXT_SIZE {
+        return None;
+    }
     for _ in 0..count {
         offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
-        if offset > MAX_JUDGMENT_BYTES { return None; }
+        if offset > MAX_JUDGMENT_BYTES {
+            return None;
+        }
     }
     offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
     Some(offset)
 }
 
 fn lifted_term(term: &Term, amount: u32, cutoff: u32) -> Option<Term> {
-    if term.0 < cutoff { Some(term.clone()) } else { Some(Term(term.0.checked_add(amount)?)) }
+    if term.0 < cutoff {
+        Some(term.clone())
+    } else {
+        Some(Term(term.0.checked_add(amount)?))
+    }
 }
 
 fn lift(formula: &Formula, amount: u32, cutoff: u32) -> Option<Formula> {
     Some(match formula {
-        Formula::Member(a,b) => Formula::Member(lifted_term(a,amount,cutoff)?, lifted_term(b,amount,cutoff)?),
-        Formula::Equal(a,b) => Formula::Equal(lifted_term(a,amount,cutoff)?, lifted_term(b,amount,cutoff)?),
+        Formula::Member(a, b) => Formula::Member(
+            lifted_term(a, amount, cutoff)?,
+            lifted_term(b, amount, cutoff)?,
+        ),
+        Formula::Equal(a, b) => Formula::Equal(
+            lifted_term(a, amount, cutoff)?,
+            lifted_term(b, amount, cutoff)?,
+        ),
         Formula::False => Formula::False,
-        Formula::Implies(a,b) => Formula::Implies(Box::new(lift(a,amount,cutoff)?), Box::new(lift(b,amount,cutoff)?)),
-        Formula::Forall(body) => Formula::Forall(Box::new(lift(body,amount,cutoff.checked_add(1)?)?)),
+        Formula::Implies(a, b) => Formula::Implies(
+            Box::new(lift(a, amount, cutoff)?),
+            Box::new(lift(b, amount, cutoff)?),
+        ),
+        Formula::Forall(body) => {
+            Formula::Forall(Box::new(lift(body, amount, cutoff.checked_add(1)?)?))
+        }
     })
 }
 
@@ -184,11 +383,24 @@ fn substitute_term(term: &Term, replacement: &Term, binders: u32) -> Option<Term
 
 fn substitute(formula: &Formula, replacement: &Term, binders: u32) -> Option<Formula> {
     Some(match formula {
-        Formula::Member(a,b) => Formula::Member(substitute_term(a,replacement,binders)?, substitute_term(b,replacement,binders)?),
-        Formula::Equal(a,b) => Formula::Equal(substitute_term(a,replacement,binders)?, substitute_term(b,replacement,binders)?),
+        Formula::Member(a, b) => Formula::Member(
+            substitute_term(a, replacement, binders)?,
+            substitute_term(b, replacement, binders)?,
+        ),
+        Formula::Equal(a, b) => Formula::Equal(
+            substitute_term(a, replacement, binders)?,
+            substitute_term(b, replacement, binders)?,
+        ),
         Formula::False => Formula::False,
-        Formula::Implies(a,b) => Formula::Implies(Box::new(substitute(a,replacement,binders)?), Box::new(substitute(b,replacement,binders)?)),
-        Formula::Forall(body) => Formula::Forall(Box::new(substitute(body,replacement,binders.checked_add(1)?)?)),
+        Formula::Implies(a, b) => Formula::Implies(
+            Box::new(substitute(a, replacement, binders)?),
+            Box::new(substitute(b, replacement, binders)?),
+        ),
+        Formula::Forall(body) => Formula::Forall(Box::new(substitute(
+            body,
+            replacement,
+            binders.checked_add(1)?,
+        )?)),
     })
 }
 
@@ -221,106 +433,258 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
         let (rule, body, used) = node(rest)?;
         rest = &rest[used..];
         let judgment_bytes = scan_judgment(body)?;
-        if judgment_bytes > MAX_JUDGMENT_BYTES { return None; }
+        if judgment_bytes > MAX_JUDGMENT_BYTES {
+            return None;
+        }
         tape_judgment_bytes = tape_judgment_bytes.checked_add(judgment_bytes)?;
-        if tape_judgment_bytes > MAX_TAPE_JUDGMENT_BYTES { return None; }
+        if tape_judgment_bytes > MAX_TAPE_JUDGMENT_BYTES {
+            return None;
+        }
         let (judgment, mut offset) = parse_judgment(body)?;
-        if offset != judgment_bytes { return None; }
+        if offset != judgment_bytes {
+            return None;
+        }
         let prior = |index: u32| -> Option<&Judgment> {
             (index < i).then(|| &steps[index as usize].judgment)
         };
         match rule {
             1 => {
                 let index = take_u32(body, &mut offset)? as usize;
-                if offset != body.len() || judgment.context.get(index) != Some(&judgment.conclusion) { return None; }
+                if offset != body.len() || judgment.context.get(index) != Some(&judgment.conclusion)
+                {
+                    return None;
+                }
             }
             2 => {
                 let p = prior(take_u32(body, &mut offset)?)?;
                 let at = take_u32(body, &mut offset)? as usize;
-                let (inserted, n) = parse_formula(&body[offset..], judgment.depth, 1)?; offset += n;
+                let (inserted, n) = parse_formula(&body[offset..], judgment.depth, 1)?;
+                offset += n;
                 let mut expected = p.context.clone();
-                if at > expected.len() { return None; }
+                if at > expected.len() {
+                    return None;
+                }
                 expected.insert(at, inserted);
-                if offset != body.len() || p.depth != judgment.depth || p.conclusion != judgment.conclusion || expected != judgment.context { return None; }
+                if offset != body.len()
+                    || p.depth != judgment.depth
+                    || p.conclusion != judgment.conclusion
+                    || expected != judgment.context
+                {
+                    return None;
+                }
             }
             3 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let at = take_u32(body,&mut offset)? as usize;
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let at = take_u32(body, &mut offset)? as usize;
                 let mut expected = judgment.context.clone();
-                let duplicate = expected.get(at)?.clone(); expected.insert(at + 1, duplicate);
-                if offset != body.len() || p.depth != judgment.depth || p.conclusion != judgment.conclusion || p.context != expected { return None; }
+                let duplicate = expected.get(at)?.clone();
+                expected.insert(at + 1, duplicate);
+                if offset != body.len()
+                    || p.depth != judgment.depth
+                    || p.conclusion != judgment.conclusion
+                    || p.context != expected
+                {
+                    return None;
+                }
             }
             4 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let at = take_u32(body,&mut offset)? as usize;
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let at = take_u32(body, &mut offset)? as usize;
                 let mut expected = p.context.clone();
-                if at + 1 >= expected.len() { return None; }
-                expected.swap(at, at+1);
-                if offset != body.len() || p.depth != judgment.depth || p.conclusion != judgment.conclusion || expected != judgment.context { return None; }
+                if at + 1 >= expected.len() {
+                    return None;
+                }
+                expected.swap(at, at + 1);
+                if offset != body.len()
+                    || p.depth != judgment.depth
+                    || p.conclusion != judgment.conclusion
+                    || expected != judgment.context
+                {
+                    return None;
+                }
             }
             5 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                if offset != body.len() || !same_frame(p,&judgment) || p.conclusion != Formula::False { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                if offset != body.len()
+                    || !same_frame(p, &judgment)
+                    || p.conclusion != Formula::False
+                {
+                    return None;
+                }
             }
             6 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Implies(a,b) = &judgment.conclusion else { return None; };
-                let mut expected = judgment.context.clone(); expected.push((**a).clone());
-                if offset != body.len() || p.depth != judgment.depth || p.context != expected || p.conclusion != **b { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Implies(a, b) = &judgment.conclusion else {
+                    return None;
+                };
+                let mut expected = judgment.context.clone();
+                expected.push((**a).clone());
+                if offset != body.len()
+                    || p.depth != judgment.depth
+                    || p.context != expected
+                    || p.conclusion != **b
+                {
+                    return None;
+                }
             }
             7 => {
-                let major = prior(take_u32(body,&mut offset)?)?;
-                let minor = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Implies(a,b) = &major.conclusion else { return None; };
-                if offset != body.len() || !same_frame(major,&judgment) || !same_frame(minor,&judgment) || minor.conclusion != **a || judgment.conclusion != **b { return None; }
+                let major = prior(take_u32(body, &mut offset)?)?;
+                let minor = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Implies(a, b) = &major.conclusion else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(major, &judgment)
+                    || !same_frame(minor, &judgment)
+                    || minor.conclusion != **a
+                    || judgment.conclusion != **b
+                {
+                    return None;
+                }
             }
             8 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Implies(inner, f1) = &p.conclusion else { return None; };
-                let Formula::Implies(a, f2) = &**inner else { return None; };
-                if offset != body.len() || !same_frame(p,&judgment) || **f1 != Formula::False || **f2 != Formula::False || **a != judgment.conclusion { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Implies(inner, f1) = &p.conclusion else {
+                    return None;
+                };
+                let Formula::Implies(a, f2) = &**inner else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(p, &judgment)
+                    || **f1 != Formula::False
+                    || **f2 != Formula::False
+                    || **a != judgment.conclusion
+                {
+                    return None;
+                }
             }
             9 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Forall(body_formula) = &judgment.conclusion else { return None; };
-                let lifted_context: Option<Vec<_>> = judgment.context.iter().map(|f| lift(f,1,0)).collect();
-                if offset != body.len() || p.depth != judgment.depth.checked_add(1)? || p.context != lifted_context? || p.conclusion != **body_formula { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Forall(body_formula) = &judgment.conclusion else {
+                    return None;
+                };
+                let lifted_context: Option<Vec<_>> =
+                    judgment.context.iter().map(|f| lift(f, 1, 0)).collect();
+                if offset != body.len()
+                    || p.depth != judgment.depth.checked_add(1)?
+                    || p.context != lifted_context?
+                    || p.conclusion != **body_formula
+                {
+                    return None;
+                }
             }
             10 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let (term, n) = parse_term(&body[offset..], judgment.depth)?; offset += n;
-                let Formula::Forall(template) = &p.conclusion else { return None; };
-                if offset != body.len() || !same_frame(p,&judgment) || substitute(template,&term,0)? != judgment.conclusion { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let (term, n) = parse_term(&body[offset..], judgment.depth)?;
+                offset += n;
+                let Formula::Forall(template) = &p.conclusion else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(p, &judgment)
+                    || substitute(template, &term, 0)? != judgment.conclusion
+                {
+                    return None;
+                }
             }
             11 => {
-                let (term,n) = parse_term(&body[offset..],judgment.depth)?; offset += n;
-                if offset != body.len() || judgment.conclusion != Formula::Equal(term.clone(),term) { return None; }
+                let (term, n) = parse_term(&body[offset..], judgment.depth)?;
+                offset += n;
+                if offset != body.len() || judgment.conclusion != Formula::Equal(term.clone(), term)
+                {
+                    return None;
+                }
             }
             12 => {
-                let p = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Equal(a,b) = &p.conclusion else { return None; };
-                if offset != body.len() || !same_frame(p,&judgment) || judgment.conclusion != Formula::Equal(b.clone(),a.clone()) { return None; }
+                let p = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Equal(a, b) = &p.conclusion else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(p, &judgment)
+                    || judgment.conclusion != Formula::Equal(b.clone(), a.clone())
+                {
+                    return None;
+                }
             }
             13 => {
-                let left = prior(take_u32(body,&mut offset)?)?;
-                let right = prior(take_u32(body,&mut offset)?)?;
-                let Formula::Equal(a,b) = &left.conclusion else { return None; };
-                let Formula::Equal(b2,c) = &right.conclusion else { return None; };
-                if offset != body.len() || !same_frame(left,&judgment) || !same_frame(right,&judgment) || b != b2 || judgment.conclusion != Formula::Equal(a.clone(),c.clone()) { return None; }
+                let left = prior(take_u32(body, &mut offset)?)?;
+                let right = prior(take_u32(body, &mut offset)?)?;
+                let Formula::Equal(a, b) = &left.conclusion else {
+                    return None;
+                };
+                let Formula::Equal(b2, c) = &right.conclusion else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(left, &judgment)
+                    || !same_frame(right, &judgment)
+                    || b != b2
+                    || judgment.conclusion != Formula::Equal(a.clone(), c.clone())
+                {
+                    return None;
+                }
             }
             14 => {
-                let equality = prior(take_u32(body,&mut offset)?)?;
-                let property = prior(take_u32(body,&mut offset)?)?;
-                let (template,n) = parse_formula(&body[offset..], judgment.depth.checked_add(1)?,1)?; offset += n;
-                let Formula::Equal(a,b) = &equality.conclusion else { return None; };
-                if offset != body.len() || !same_frame(equality,&judgment) || !same_frame(property,&judgment) || property.conclusion != substitute(&template,a,0)? || judgment.conclusion != substitute(&template,b,0)? { return None; }
+                let equality = prior(take_u32(body, &mut offset)?)?;
+                let property = prior(take_u32(body, &mut offset)?)?;
+                let (template, n) =
+                    parse_formula(&body[offset..], judgment.depth.checked_add(1)?, 1)?;
+                offset += n;
+                let Formula::Equal(a, b) = &equality.conclusion else {
+                    return None;
+                };
+                if offset != body.len()
+                    || !same_frame(equality, &judgment)
+                    || !same_frame(property, &judgment)
+                    || property.conclusion != substitute(&template, a, 0)?
+                    || judgment.conclusion != substitute(&template, b, 0)?
+                {
+                    return None;
+                }
+            }
+            15..=21 => {
+                let expected = zf_axioms().get((rule - 15) as usize)?.clone();
+                if offset != body.len()
+                    || judgment.depth != 0
+                    || !judgment.context.is_empty()
+                    || judgment.conclusion != expected
+                {
+                    return None;
+                }
+            }
+            22 | 23 => {
+                let parameters = take_u32(body, &mut offset)?;
+                if parameters > 32 {
+                    return None;
+                }
+                let scope = parameters.checked_add(if rule == 22 { 1 } else { 2 })?;
+                let (template, n) = parse_formula(&body[offset..], scope, 1)?;
+                offset += n;
+                let expected = if rule == 22 {
+                    separation_instance(&template, parameters)?
+                } else {
+                    replacement_instance(&template, parameters)?
+                };
+                if offset != body.len()
+                    || judgment.depth != 0
+                    || !judgment.context.is_empty()
+                    || judgment.conclusion != expected
+                {
+                    return None;
+                }
             }
             _ => return None,
         }
         steps.push(Step { judgment });
     }
     let final_judgment = &steps.last()?.judgment;
-    if !rest.is_empty() || final_judgment.depth != 0 || !final_judgment.context.is_empty() || final_judgment.conclusion != claim_formula {
+    if !rest.is_empty()
+        || final_judgment.depth != 0
+        || !final_judgment.context.is_empty()
+        || final_judgment.conclusion != claim_formula
+    {
         return None;
     }
     Some(claim)
@@ -428,6 +792,16 @@ fn main() {
         .unwrap_or_else(|_| reject());
     if bytes.len() as u64 > MAX_PROOF_BYTES {
         reject();
+    }
+    if bytes.starts_with(b"WRFM") {
+        if bytes != foundation_manifest() {
+            reject();
+        }
+        println!(
+            "FOUNDATION root={}",
+            identity(b"WRELA-FOUNDATION-ROOT-V1", &bytes)
+        );
+        return;
     }
     let claim = check_proof(&bytes).unwrap_or_else(|| reject());
     println!(

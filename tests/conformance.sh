@@ -7,6 +7,8 @@ rust_checker=${WRELA_RUST_CHECKER:-"$build_dir/wrela-check-rust"}
 go_checker=${WRELA_GO_CHECKER:-"$build_dir/wrela-check-go"}
 vector_dir="$build_dir/f0-02-vectors"
 python3 "$repo/tests/generate-f0-02-vectors.py" "$vector_dir"
+foundation_vector_dir="$build_dir/f0-03-vectors"
+python3 "$repo/tests/generate-f0-03-vectors.py" "$foundation_vector_dir"
 
 assert_acceptance_agreement() {
   proof=$1
@@ -81,6 +83,20 @@ printf '%s\n' 'conformance: 14 accepting mutation controls keep rule rejections 
 printf '%s\n' 'conformance: extreme exchange index rejects without panic or divergence'
 printf '%s\n' 'conformance: per-judgment and cumulative resource regressions reject identically'
 printf '%s\n' 'conformance: scoping, substitution, context, and resource vectors agree'
+
+while IFS="	" read -r disposition label vector expected; do
+  case "$disposition" in
+    accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
+    reject)
+      assert_rejects "$rust_checker" "$vector" "$label"
+      assert_rejects "$go_checker" "$vector" "$label"
+      ;;
+    *) printf 'unknown foundation vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
+  esac
+done < "$foundation_vector_dir/manifest.tsv"
+
+printf '%s\n' 'conformance: exact ZF axioms and schema instances agree'
+printf '%s\n' 'conformance: Foundation Root manifest is immutable and identical'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

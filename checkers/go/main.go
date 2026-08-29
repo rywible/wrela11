@@ -50,6 +50,161 @@ type formula struct {
 	right     *formula
 }
 
+func mem(a, b uint32) *formula    { return &formula{kind: membershipFormula, leftTerm: a, rightTerm: b} }
+func eq(a, b uint32) *formula     { return &formula{kind: equalityFormula, leftTerm: a, rightTerm: b} }
+func imp(a, b *formula) *formula  { return &formula{kind: implicationFormula, left: a, right: b} }
+func all(a *formula) *formula     { return &formula{kind: universalFormula, left: a} }
+func neg(a *formula) *formula     { return imp(a, &formula{kind: falsityFormula}) }
+func conj(a, b *formula) *formula { return neg(imp(a, neg(b))) }
+func disj(a, b *formula) *formula { return imp(neg(a), b) }
+func iff(a, b *formula) *formula  { return conj(imp(a, b), imp(b, a)) }
+func exists(a *formula) *formula  { return neg(all(neg(a))) }
+
+func zfAxioms() []*formula {
+	ext := all(all(imp(all(iff(mem(0, 2), mem(0, 1))), eq(1, 0))))
+	empty := exists(all(neg(mem(0, 1))))
+	pair := all(all(exists(all(iff(mem(0, 1), disj(eq(0, 3), eq(0, 2)))))))
+	union := all(exists(all(iff(mem(0, 1), exists(conj(mem(0, 3), mem(1, 0)))))))
+	power := all(exists(all(iff(mem(0, 1), all(imp(mem(0, 1), mem(0, 3)))))))
+	emptyMember := exists(conj(mem(0, 1), all(neg(mem(0, 1)))))
+	successor := exists(conj(mem(0, 2), all(iff(mem(0, 1), disj(mem(0, 2), eq(0, 2))))))
+	infinity := exists(conj(emptyMember, all(imp(mem(0, 1), successor))))
+	foundation := all(imp(exists(mem(0, 1)), exists(conj(mem(0, 1), all(imp(mem(0, 2), neg(mem(0, 1))))))))
+	return []*formula{ext, empty, pair, union, power, infinity, foundation}
+}
+
+func encodeNode(tag byte, p []byte) []byte {
+	out := []byte{tag}
+	n := make([]byte, 4)
+	binary.BigEndian.PutUint32(n, uint32(len(p)))
+	out = append(out, n...)
+	return append(out, p...)
+}
+func encodeTerm(i uint32) []byte {
+	p := make([]byte, 4)
+	binary.BigEndian.PutUint32(p, i)
+	return encodeNode(1, p)
+}
+func encodeFormula(f *formula) []byte {
+	var p []byte
+	switch f.kind {
+	case membershipFormula, equalityFormula:
+		p = append(encodeTerm(f.leftTerm), encodeTerm(f.rightTerm)...)
+	case falsityFormula:
+	case implicationFormula:
+		p = append(encodeFormula(f.left), encodeFormula(f.right)...)
+	case universalFormula:
+		p = encodeFormula(f.left)
+	}
+	return encodeNode(byte(f.kind), p)
+}
+func foundationManifest() []byte {
+	p := []byte{0, 1, 6, 1, 2, 3, 4, 5, 6, 14}
+	for i := byte(1); i <= 14; i++ {
+		p = append(p, i)
+	}
+	ax := zfAxioms()
+	p = append(p, byte(len(ax)))
+	for i, a := range ax {
+		p = append(p, byte(15+i))
+		p = append(p, encodeFormula(a)...)
+	}
+	p = append(p, 2, 22, 23)
+	out := []byte{'W', 'R', 'F', 'M', 0, 1, 1}
+	n := make([]byte, 4)
+	binary.BigEndian.PutUint32(n, uint32(len(p)))
+	out = append(out, n...)
+	return append(out, p...)
+}
+
+func instantiate(f *formula, slots []uint32, binders uint32) (*formula, bool) {
+	r := func(i uint32) (uint32, bool) {
+		if i < binders {
+			return i, true
+		}
+		slot := i - binders
+		if slot >= uint32(len(slots)) || slots[slot] > ^uint32(0)-binders {
+			return 0, false
+		}
+		return slots[slot] + binders, true
+	}
+	switch f.kind {
+	case membershipFormula, equalityFormula:
+		a, ok := r(f.leftTerm)
+		if !ok {
+			return nil, false
+		}
+		b, ok := r(f.rightTerm)
+		if !ok {
+			return nil, false
+		}
+		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
+	case falsityFormula:
+		return &formula{kind: falsityFormula}, true
+	case implicationFormula:
+		a, ok := instantiate(f.left, slots, binders)
+		if !ok {
+			return nil, false
+		}
+		b, ok := instantiate(f.right, slots, binders)
+		if !ok {
+			return nil, false
+		}
+		return imp(a, b), true
+	case universalFormula:
+		if binders == ^uint32(0) {
+			return nil, false
+		}
+		a, ok := instantiate(f.left, slots, binders+1)
+		return all(a), ok
+	}
+	return nil, false
+}
+func universalClose(f *formula, n uint32) *formula {
+	for ; n > 0; n-- {
+		f = all(f)
+	}
+	return f
+}
+func separationInstance(t *formula, parameters uint32) (*formula, bool) {
+	slots := []uint32{0}
+	for i := uint32(0); i < parameters; i++ {
+		slots = append(slots, i+3)
+	}
+	p, ok := instantiate(t, slots, 0)
+	if !ok {
+		return nil, false
+	}
+	return universalClose(all(exists(all(iff(mem(0, 1), conj(mem(0, 2), p))))), parameters), true
+}
+func replacementInstance(t *formula, parameters uint32) (*formula, bool) {
+	xySlots := []uint32{0, 1}
+	xzSlots := []uint32{0, 2}
+	imageSlots := []uint32{1, 0}
+	for i := uint32(0); i < parameters; i++ {
+		xySlots = append(xySlots, i+3)
+		xzSlots = append(xzSlots, i+4)
+		imageSlots = append(imageSlots, i+4)
+	}
+	xy, ok := instantiate(t, xySlots, 0)
+	if !ok {
+		return nil, false
+	}
+	xz, ok := instantiate(t, xzSlots, 0)
+	if !ok {
+		return nil, false
+	}
+	unique := all(imp(xz, eq(0, 2)))
+	functional := all(imp(mem(0, 1), exists(conj(xy, unique))))
+	imagePhi, ok := instantiate(t, imageSlots, 0)
+	if !ok {
+		return nil, false
+	}
+	image := exists(conj(mem(0, 3), imagePhi))
+	result := exists(all(iff(mem(0, 1), image)))
+	return universalClose(all(imp(functional, result)), parameters), true
+}
+
 func parseTerm(data []byte, scope uint32) (uint32, int, bool) {
 	tag, payload, used, ok := node(data)
 	if !ok || tag != 1 || len(payload) != 4 {
@@ -574,6 +729,37 @@ func checkProof(data []byte) ([]byte, bool) {
 			if offset != len(body) || !sameFrame(eq, j) || !sameFrame(property, j) || !sameFormula(property.conclusion, left) || !sameFormula(j.conclusion, right) {
 				return nil, false
 			}
+		case 15, 16, 17, 18, 19, 20, 21:
+			expected := zfAxioms()[int(rule-15)]
+			if offset != len(body) || j.depth != 0 || len(j.assumptions) != 0 || !sameFormula(j.conclusion, expected) {
+				return nil, false
+			}
+		case 22, 23:
+			parameters, ok := readU32(body, &offset)
+			if !ok || parameters > 32 {
+				return nil, false
+			}
+			extra := uint32(2)
+			if rule == 22 {
+				extra = 1
+			}
+			if parameters > ^uint32(0)-extra {
+				return nil, false
+			}
+			template, n, ok := parseFormula(body[offset:], parameters+extra, 1)
+			if !ok {
+				return nil, false
+			}
+			offset += n
+			var expected *formula
+			if rule == 22 {
+				expected, ok = separationInstance(template, parameters)
+			} else {
+				expected, ok = replacementInstance(template, parameters)
+			}
+			if !ok || offset != len(body) || j.depth != 0 || len(j.assumptions) != 0 || !sameFormula(j.conclusion, expected) {
+				return nil, false
+			}
 		default:
 			return nil, false
 		}
@@ -606,6 +792,13 @@ func main() {
 	b, err := io.ReadAll(io.LimitReader(proof, maxProofBytes+1))
 	if err != nil || len(b) > maxProofBytes {
 		reject()
+	}
+	if bytes.HasPrefix(b, []byte{'W', 'R', 'F', 'M'}) {
+		if !bytes.Equal(b, foundationManifest()) {
+			reject()
+		}
+		fmt.Printf("FOUNDATION root=%s\n", identity("WRELA-FOUNDATION-ROOT-V1", b))
+		return
 	}
 	claim, ok := checkProof(b)
 	if !ok {

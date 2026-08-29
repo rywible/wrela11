@@ -1,7 +1,7 @@
 # Checker Contract version 1
 
 This document is the complete implementation-independent contract for the F0
-primitive classical first-order and equality Proof Tape. The words MUST, MUST
+primitive classical first-order, equality, and ZF Proof Tape. The words MUST, MUST
 NOT, and REJECT are normative. A Checker implementation is not this contract.
 
 ## Canonical envelope
@@ -104,6 +104,68 @@ their canonical forms.
 | `13` | equality transitivity | `left_premise || right_premise`; from the same frame proving `r = s` and `s = t`, conclude `r = t`. The middle terms MUST be structurally equal. |
 | `14` | equality substitution | `equality_premise || property_premise || template:formula`; `template` is scoped at `d+1`. From the same frame proving `s = t` and `subst(template,s)`, conclude exactly `subst(template,t)`. |
 
+## Exact ZF foundation
+
+The Foundation contains ZF without the Axiom of Choice. Its seven
+non-schema axioms are Extensionality, Empty Set, Pairing, Union, Power Set,
+Infinity, and Foundation. Separation and Replacement are schemas, not labels
+that grant authority to a supplied formula. Choice and every other axiom are
+absent. Adding one requires a new Checker Contract and Foundation Root.
+
+The following notation is only a compact, non-authoritative rendering of the
+primitive formula encoding. `not A` means `A -> falsity`, `A and B` means
+`not (A -> not B)`, `A or B` means `not A -> B`, `A iff B` means
+`(A -> B) and (B -> A)`, and `exists x. A` means
+`not forall x. not A`. Each displayed variable is encoded by the de Bruijn
+index determined by its binder.
+
+1. Extensionality: `forall a,b. (forall x. x in a iff x in b) -> a = b`.
+2. Empty Set: `exists a. forall x. not x in a`.
+3. Pairing: `forall a,b. exists c. forall x. x in c iff (x = a or x = b)`.
+4. Union: `forall a. exists u. forall x. x in u iff exists y. (y in a and x in y)`.
+5. Power Set: `forall a. exists p. forall x. x in p iff forall y. (y in x -> y in a)`.
+6. Infinity: `exists i. ((exists e. e in i and forall z. not z in e) and forall x. (x in i -> exists y. y in i and forall z. z in y iff (z in x or z = x)))`.
+7. Foundation: `forall a. ((exists x. x in a) -> exists b. b in a and forall c. (c in a -> not c in b))`.
+
+The leaf rule tags `15` through `21`, in that order, have no arguments. They
+accept only a depth-zero, empty-context judgment whose conclusion is the exact
+canonical formula above. A formula with an axiom's tag but a different shape
+REJECTS.
+
+Tag `22` is Separation. Its arguments are
+`parameter_count:u32 || template:formula`. The template is scoped at
+`parameter_count+1`; index zero is the selected element and the remaining
+indices are exactly the declared parameters. The conclusion MUST be the exact
+capture-avoiding encoding of:
+
+```text
+forall parameters...,a. exists b. forall x.
+  x in b iff (x in a and template(x, parameters...))
+```
+
+Tag `23` is Replacement. Its arguments have the same field shape, but the
+template is scoped at `parameter_count+2`; index zero is `y`, index one is
+`x`, and the remaining indices are exactly the declared parameters. The
+conclusion MUST be the exact capture-avoiding encoding of:
+
+```text
+forall parameters...,a.
+  (forall x. x in a -> exists y.
+     (template(x,y,parameters...) and
+      forall z. template(x,z,parameters...) -> z = y))
+  -> exists b. forall y.
+       y in b iff exists x. (x in a and template(x,y,parameters...))
+```
+
+Both schema rules require depth zero and an empty context. The Checker parses
+the template at exactly its declared scope, simultaneously substitutes the
+designated slots while lifting beneath every crossed universal, constructs the
+required conclusion, and compares structurally. Undeclared free variables,
+wrong parameter counts, capture, textual substitution, alternate binding,
+trailing arguments, and merely axiom-like labels REJECT.
+`parameter_count` MUST be at most 32; this is checked before allocating its
+slot map.
+
 This inventory is complete for version 1. Bad premise kinds or indices, a
 different declared conclusion, undeclared context changes, out-of-scope terms,
 incorrect lifts, and capture-producing substitutions REJECT.
@@ -133,6 +195,40 @@ cumulative byte limits are checked before that representation is allocated.
 Input streams are read through a 1,048,577-byte bound, so an unbounded stream
 is not consumed to completion.
 
+A Checker recognizes no types, typed values, Wrela syntax, Semantic Core
+constructs, target instructions, mechanisms, or domain-specific decision
+procedures. Such content has no primitive tag and REJECTS if presented as
+Checker input.
+
+## Canonical Foundation manifest
+
+The immutable Foundation manifest uses the ordinary envelope shape with marker
+`WRFM`, version `00 01`, node tag `01`, and an exact remaining-byte length. Its
+payload is:
+
+```text
+contract_version:u16 = 0001
+formula_tag_count:u8 = 06 || formula_tags: 01..06
+logical_equality_rule_count:u8 = 0e || rule_tags: 01..0e
+non_schema_axiom_count:u8 = 07
+  || (axiom_rule_tag:u8 || canonical_axiom_formula) * 7
+schema_rule_count:u8 = 02 || schema_rule_tags: 16 17
+```
+
+The axiom entries are ordered exactly as the list above. There are no optional
+fields, names, labels, or extensions. A Required Checker constructs this
+manifest independently and accepts only byte-for-byte equality. The Foundation
+Root is lowercase hexadecimal:
+
+```text
+SHA256(ASCII("WRELA-FOUNDATION-ROOT-V1") || 00 || complete_manifest)
+= bfc869bf1c4feec791c29f1133965df9a3f675ace1d507a28a345d44003c32df
+```
+
+Adding, removing, reordering, or altering any entry therefore REJECTS under
+this contract. A future accepted manifest necessarily belongs to another
+contract and has a distinct root.
+
 ## Content identities
 
 SHA-256 is applied to these exact byte strings and rendered as 64 lowercase
@@ -158,9 +254,11 @@ reflexivity followed by universal introduction:
 
 ## Required Checker process protocol
 
-Each Required Checker executable accepts exactly one Proof-file path.
-Acceptance writes exactly `ACCEPT claim=<claim-id> proof=<proof-id>` plus LF to
-standard output and exits zero. Rejection writes exactly `REJECT` plus LF and
+Each Required Checker executable accepts exactly one canonical-input path. A
+Proof acceptance writes exactly `ACCEPT claim=<claim-id> proof=<proof-id>` plus LF to
+standard output and exits zero. A canonical Foundation manifest writes exactly
+`FOUNDATION root=<foundation-root>` plus LF and exits zero. Rejection writes
+exactly `REJECT` plus LF and
 exits nonzero. Diagnostics may be written to standard error and are
 non-authoritative. Rust and Go Required Checkers consume the same Proof bytes
 as separate processes and MUST agree on status and the complete output line.

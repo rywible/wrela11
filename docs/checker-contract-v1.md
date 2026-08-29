@@ -376,13 +376,14 @@ The fixed worked checkpoints are:
 ### Durable Acceptance Journal and Checker stores
 
 The durable Acceptance Journal has marker `WRAJ`, version `00 01`, node tag
-`01`, followed by `leaf_count:u64` and exactly `leaf_count` fixed-width entries.
-Each entry is `claim_identity:32 || proof_identity:32`. There are no offsets,
-names, timestamps, checksums with a second algorithm, or optional fields. The
+`01`, followed by `leaf_count:u64` and exactly `leaf_count` entries. Each entry
+is `claim_identity:32 || proof_identity:32 || request_length:u32 ||
+exact_checking_request`. The request is retained so replay validates what was
+admitted rather than trusting an identity log or final-state evidence. The
 entry at position `i` is the admission record at Merkle leaf `i`; replaying
 these identity pairs through the compact-frontier algorithm above MUST produce
 the exact stored `WRCS` count, frontier, and root. A count mismatch, truncated
-entry, extra byte, changed identity, reordered entry, or replay/root mismatch
+entry, extra byte, changed request, changed identity, reordered entry, or replay/root mismatch
 is corrupt or stale state and MUST NOT authorize dependency reuse.
 
 Each Required Checker has a separate durable view containing:
@@ -392,61 +393,64 @@ Each Required Checker has a separate durable view containing:
   identities; and
 - exact canonical Proof nodes addressed by their calculated identities.
 
-The Rust and Go views share no mutable journal, node file, Proof file, lookup
-index, offset table, Merkle tile, or cache. Before publication, their complete
-canonical views MUST agree. A missing node, an address/content hash mismatch,
-an identity absent from the ordered journal's accepted closure, or disagreement
-between the views REJECTS before a stored dependency is used.
+The Rust and Go processes separately parse, validate, prepare, persist, replay,
+and rebuild those views. They share no persistence parser or mutation/index
+implementation and no mutable journal, node file, Proof file, lookup index,
+offset table, Merkle tile, or cache. The coordinator may lock, invoke, compare,
+and publish, but it does not construct a Checker view. It requires identical
+full Claim identity, Proof identity, next checkpoint, and frontier result, then
+asks each Checker to prepare its own staged view. Before publication both views
+are validated and MUST agree. A missing node, an address/content hash mismatch,
+an identity absent from the journal's accepted closure, or view disagreement
+REJECTS before a stored dependency is used.
 
 The coordinator publishes the pair of complete Checker views through one
 atomic generation pointer. Before that pointer replacement, readers see only
 the prior complete generation; after it, readers see the complete new
-generation. Canonical nodes, both journal copies, and both compact frontiers
-are fsynced before publication. A prepared but unpublished generation grants no
-authority. Failure after publication does not roll back or conceal the complete
-new generation. This generation pointer is the Corpus Admission commit boundary.
+generation. Canonical nodes, Proofs, requests, both journal copies, and all
+derived files and directories are fsynced before publication. The generation
+name binds the journal leaf count and root, and each Checker records that ordinal
+and checkpoint; a newer-named directory containing an older self-consistent pair
+therefore rejects. A prepared but unpublished generation grants no authority.
+Failure after publication does not roll back or conceal the complete new
+generation. This pointer is the Corpus Admission commit boundary. Rollback of
+the entire store to an older byte-for-byte snapshot cannot be distinguished
+locally without an external monotonic or authenticated anchor; that stronger
+defense is outside this local-store contract.
 
-On a warm restart, the durable store validates its journal/checkpoint and then
-reads only the canonical nodes named by the new candidate's dependency closure.
-Previously accepted Proof Tapes are not replayed and unrelated corpus nodes are
-not loaded. A clean cold replay instead begins at genesis, checks each ordered
-Proof with each Required Checker, recalculates every content identity, and
-reconstructs every checkpoint. The two modes MUST converge on identical
-canonical identities and the exact same final Corpus Root.
+On a warm restart, each Checker validates the published generation binding and
+the dependency inclusion paths against its current Merkle root, random-reads the
+exact journal records named by those paths, and reads only the canonical
+dependency nodes. An index or cache never grants authority without a path to
+that root. Previously accepted Proof Tapes are not replayed and unrelated corpus
+nodes are not loaded. A clean cold replay instead begins at genesis and processes
+exact journal requests in order. Every Proof sees only Claims and certified
+Derived Objects reconstructed by earlier entries; later or final-state evidence
+is unavailable. Each Required Checker recalculates every identity and checkpoint
+independently. The two modes MUST converge on identical canonical identities and
+the exact same final Corpus Root.
 
-Indexes, journal offsets, Merkle tiles, compact frontiers, and other caches are
-derived acceleration data. They may be deleted and rebuilt from canonical
-nodes plus the Acceptance Journal. Rebuild MUST recalculate and compare all
-addresses and MUST NOT change a Formal Object, Claim, Proof, journal entry, or
-Corpus Root. The `corpus-store` black-box interface exposes `init`, `admit`,
+Acceptance records, request copies, indexes, journal offsets, Merkle tiles,
+compact frontiers, and caches are derived acceleration data. They may be deleted
+and rebuilt from the canonical Acceptance Journal plus canonical nodes and
+Proofs, which are the only local authority. Replay and rebuild create new fsynced
+staged Checker views and publish one atomic pointer; neither mutates a live
+generation. Rebuild MUST recalculate and compare all addresses and MUST NOT
+change a Formal Object, Claim, Proof, journal entry, or Corpus Root. The
+`corpus-store` black-box interface exposes `init`, `admit`,
 `checkpoint`, `validate`, `replay`, and `rebuild`; its results distinguish
 `mode=cold` from `mode=warm` and report dependency reads, loaded corpus nodes,
 and prior Proof replays. These counters are observable operational evidence,
 not formal authority.
 
-The persisted-state checking input used at that process boundary has marker
-`WRPI`, version `00 01`, node tag `01`, and the ordinary exact remaining-byte
-length. It is a checking request, never a Formal Corpus node. Its payload is:
-
-```text
-state_length:u32 || exact_WRCS_state
-journal_length:u32 || exact_WRAJ_journal
-available_count:u32 || (content_identity:32 || canonical_claim_or_object_node)*
-candidate_corpus_proof_node
-```
-
-Each Required Checker independently replays the identity pairs in the supplied
-journal through the compact-frontier operation and requires exact equality with
-the supplied `WRCS`. Every available identity MUST match the kind-specific hash
-of its supplied canonical node and MUST be unique. Available journaled Claims
-are roots of the accepted closure; their exact declared dependencies in the
-request become accepted recursively. No other node becomes accepted. The
-candidate is then checked against that closure. There
-is deliberately no establishing-evidence field in `WRPI`: the journal records
-their earlier unanimous acceptance, and replaying their old Proof Tapes would
-defeat warm reuse. A forged, missing, corrupt, truncated, reordered, or stale
-journal/state pair REJECTS. `WRPI` retains the 4,096 available-node and
-complete-input limits of `WRCI`.
+The coordinator/Checker store protocol has distinct operations for genesis,
+full-view validation, proposal, independent preparation, authenticated warm
+validation, replay, and rebuild. A store path names one Checker's private view.
+The ordinary proof-size and corpus limits still apply. Outputs are compared
+byte-for-byte across Required Checkers before the coordinator interprets them.
+The coordinator resolves the complete store target once: symlink-parent and
+`..` spellings share one lock, while a final symlink, non-directory target, or
+non-unique hard-linked lock inode rejects.
 
 ## Reusable corpus content
 
@@ -578,3 +582,13 @@ LF and exits nonzero. Diagnostics may be written to standard error and are
 non-authoritative. Rust and Go Required Checkers consume the same canonical
 bytes as separate processes and MUST agree on status and the complete output
 line.
+
+For durable operation, each executable additionally implements private
+`--store-init`, `--store-validate`, `--store-propose`, `--store-prepare`,
+`--store-warm`, `--store-replay`, and `--store-rebuild` operations. Proposal
+receives the exact prior checkpoint. Preparation receives that checkpoint, the
+unanimously proposed next checkpoint, and a fresh destination view. Warm
+validation receives the generation ordinal and expected published checkpoint.
+Replay and rebuild receive a source view, a fresh destination, and the exact
+ordinal. These operations either emit their operation's one canonical line and
+exit zero or emit `REJECT` and exit nonzero.

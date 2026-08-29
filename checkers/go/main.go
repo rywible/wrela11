@@ -9,6 +9,9 @@ import (
 	"io"
 	"math/bits"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -1617,7 +1620,985 @@ func checkPersistedInput(data []byte) ([]byte, []byte, bool) {
 	return claim, proof, true
 }
 
+type journalEntry struct {
+	claim, proof [32]byte
+	request      []byte
+}
+
+func storeCheckpoint(count uint64, frontier []frontierEntry) string {
+	return fmt.Sprintf("sha256:%d:%x", count, frontierRoot(frontier))
+}
+func encodeStoreState(count uint64, frontier []frontierEntry) []byte {
+	root := frontierRoot(frontier)
+	p := append([]byte{1}, make([]byte, 8)...)
+	binary.BigEndian.PutUint64(p[1:9], count)
+	p = append(p, root[:]...)
+	p = append(p, byte(len(frontier)))
+	for _, e := range frontier {
+		p = append(p, e.level)
+		p = append(p, e.hash[:]...)
+	}
+	out := append([]byte{'W', 'R', 'C', 'S', 0, 1, 1}, make([]byte, 4)...)
+	binary.BigEndian.PutUint32(out[7:11], uint32(len(p)))
+	return append(out, p...)
+}
+func encodeJournal(entries []journalEntry) ([]byte, bool) {
+	out := append([]byte{'W', 'R', 'A', 'J', 0, 1, 1}, make([]byte, 8)...)
+	binary.BigEndian.PutUint64(out[7:15], uint64(len(entries)))
+	for _, e := range entries {
+		if len(e.request) > maxProofBytes {
+			return nil, false
+		}
+		out = append(out, e.claim[:]...)
+		out = append(out, e.proof[:]...)
+		n := make([]byte, 4)
+		binary.BigEndian.PutUint32(n, uint32(len(e.request)))
+		out = append(out, n...)
+		out = append(out, e.request...)
+	}
+	return out, true
+}
+func parseJournal(data []byte) ([]journalEntry, bool) {
+	if len(data) < 15 || !bytes.Equal(data[:7], []byte{'W', 'R', 'A', 'J', 0, 1, 1}) {
+		return nil, false
+	}
+	count := binary.BigEndian.Uint64(data[7:15])
+	at := 15
+	out := []journalEntry{}
+	for n := uint64(0); n < count; n++ {
+		if at+68 > len(data) {
+			return nil, false
+		}
+		var e journalEntry
+		copy(e.claim[:], data[at:at+32])
+		at += 32
+		copy(e.proof[:], data[at:at+32])
+		at += 32
+		size := int(binary.BigEndian.Uint32(data[at : at+4]))
+		at += 4
+		if at+size > len(data) {
+			return nil, false
+		}
+		e.request = append([]byte{}, data[at:at+size]...)
+		at += size
+		out = append(out, e)
+	}
+	return out, at == len(data)
+}
+func writeSync(path string, data []byte) bool {
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	return func() bool {
+		if _, e = f.Write(data); e != nil {
+			return false
+		}
+		return f.Sync() == nil
+	}()
+}
+func copyTree(src, dst string) bool {
+	if os.Mkdir(dst, 0700) != nil {
+		return false
+	}
+	items, e := os.ReadDir(src)
+	if e != nil {
+		return false
+	}
+	for _, item := range items {
+		from, to := filepath.Join(src, item.Name()), filepath.Join(dst, item.Name())
+		if item.IsDir() {
+			if !copyTree(from, to) {
+				return false
+			}
+		} else {
+			data, e := os.ReadFile(from)
+			if e != nil || !writeSync(to, data) {
+				return false
+			}
+		}
+	}
+	return true
+}
+func wrapNode(tag byte, p []byte) []byte {
+	out := append([]byte{tag}, make([]byte, 4)...)
+	binary.BigEndian.PutUint32(out[1:5], uint32(len(p)))
+	return append(out, p...)
+}
+func reusableBare(request []byte) ([32]byte, []byte, []byte, bool) {
+	var zero [32]byte
+	formula, ok := checkProof(request)
+	if !ok {
+		return zero, nil, nil, false
+	}
+	p := make([]byte, 4)
+	p = append(p, formula...)
+	content := wrapNode(0x30, p)
+	id := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), content...))
+	record := append(append([]byte{}, content...), wrapNode(0x33, request)...)
+	return id, content, record, true
+}
+func thinIDs(request []byte) ([32]byte, [32]byte, []byte, bool) {
+	var zero [32]byte
+	tag, p, used, ok := node(request)
+	if !ok || tag != 0x32 || used != len(request) {
+		return zero, zero, nil, false
+	}
+	_, _, _, claimUsed, ok := parseContentNode(p)
+	if !ok {
+		return zero, zero, nil, false
+	}
+	claimNode := append([]byte{}, p[:claimUsed]...)
+	claim := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), claimNode...))
+	proof := sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), request...))
+	return claim, proof, claimNode, true
+}
+func acceptedFrom(entries []journalEntry) (map[[32]byte]bool, bool) {
+	accepted := map[[32]byte]bool{}
+	for _, e := range entries {
+		accepted[e.claim] = true
+		if bytes.HasPrefix(e.request, []byte{'W', 'R', 'P', 'F'}) {
+			id, _, _, ok := reusableBare(e.request)
+			if !ok {
+				return nil, false
+			}
+			accepted[id] = true
+		} else {
+			var claim []byte
+			var ok bool
+			if bytes.HasPrefix(e.request, []byte{'W', 'R', 'C', 'I'}) {
+				claim, _, ok = checkCorpusInput(e.request)
+			} else {
+				_, _, claim, ok = thinIDs(e.request)
+			}
+			if !ok {
+				return nil, false
+			}
+			_, deps, _, _, ok := parseContentNode(claim)
+			if !ok {
+				return nil, false
+			}
+			for _, d := range deps {
+				accepted[d.id] = true
+			}
+		}
+	}
+	return accepted, true
+}
+func readLimited(path string) ([]byte, bool) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, false
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, maxProofBytes+1))
+	return b, e == nil && len(b) <= maxProofBytes
+}
+func validateStore(view string, ordinal uint64) ([]journalEntry, uint64, []frontierEntry, string, bool) {
+	journalData, e := os.ReadFile(filepath.Join(view, "journal"))
+	if e != nil {
+		return nil, 0, nil, "", false
+	}
+	entries, ok := parseJournal(journalData)
+	if !ok || uint64(len(entries)) != ordinal {
+		return nil, 0, nil, "", false
+	}
+	stateData, e := os.ReadFile(filepath.Join(view, "state"))
+	if e != nil {
+		return nil, 0, nil, "", false
+	}
+	count, stateFrontier, ok := decodeCorpusStateBytes(stateData)
+	if !ok || count != ordinal {
+		return nil, 0, nil, "", false
+	}
+	frontier := []frontierEntry{}
+	n := uint64(0)
+	for _, entry := range entries {
+		var aok bool
+		n, frontier, aok = appendFrontier(n, frontier, admissionLeaf(entry.claim, entry.proof))
+		if !aok {
+			return nil, 0, nil, "", false
+		}
+	}
+	if len(frontier) != len(stateFrontier) {
+		return nil, 0, nil, "", false
+	}
+	for i := range frontier {
+		if frontier[i] != stateFrontier[i] {
+			return nil, 0, nil, "", false
+		}
+	}
+	cp := storeCheckpoint(n, frontier)
+	meta, e := os.ReadFile(filepath.Join(view, "generation"))
+	if e != nil || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
+		return nil, 0, nil, "", false
+	}
+	for _, entry := range entries {
+		var requestClaim, requestProof [32]byte
+		if bytes.HasPrefix(entry.request, []byte{'W', 'R', 'P', 'F'}) {
+			formula, valid := checkProof(entry.request)
+			if !valid {
+				return nil, 0, nil, "", false
+			}
+			requestClaim = sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), formula...))
+			requestProof = sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), entry.request...))
+		} else if bytes.HasPrefix(entry.request, []byte{'W', 'R', 'C', 'I'}) {
+			claimBytes, proofBytes, valid := checkCorpusInput(entry.request)
+			if !valid {
+				return nil, 0, nil, "", false
+			}
+			requestClaim = sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), claimBytes...))
+			requestProof = sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...))
+		} else {
+			var valid bool
+			requestClaim, requestProof, _, valid = thinIDs(entry.request)
+			if !valid {
+				return nil, 0, nil, "", false
+			}
+		}
+		if requestClaim != entry.claim || requestProof != entry.proof {
+			return nil, 0, nil, "", false
+		}
+		nodeBytes, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", entry.claim)))
+		if e != nil || sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != entry.claim {
+			return nil, 0, nil, "", false
+		}
+		proofBytes, e := os.ReadFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", entry.proof)))
+		if e != nil || sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...)) != entry.proof {
+			return nil, 0, nil, "", false
+		}
+	}
+	accepted, ok := acceptedFrom(entries)
+	if !ok {
+		return nil, 0, nil, "", false
+	}
+	stored := map[[32]byte]bool{}
+	nodeItems, e := os.ReadDir(filepath.Join(view, "nodes"))
+	if e != nil {
+		return nil, 0, nil, "", false
+	}
+	for _, item := range nodeItems {
+		if item.IsDir() {
+			return nil, 0, nil, "", false
+		}
+		raw, e := hex.DecodeString(item.Name())
+		if e != nil || len(raw) != 32 {
+			return nil, 0, nil, "", false
+		}
+		var id [32]byte
+		copy(id[:], raw)
+		content, e := os.ReadFile(filepath.Join(view, "nodes", item.Name()))
+		if e != nil {
+			return nil, 0, nil, "", false
+		}
+		domain := "WRELA-CLAIM-ID-V1"
+		if len(content) > 0 && content[0] == 0x31 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1"
+		}
+		if sha256.Sum256(append(append([]byte(domain), 0), content...)) != id {
+			return nil, 0, nil, "", false
+		}
+		stored[id] = true
+	}
+	if len(stored) != len(accepted) {
+		return nil, 0, nil, "", false
+	}
+	for id := range accepted {
+		if !stored[id] {
+			return nil, 0, nil, "", false
+		}
+	}
+	expectedProofs := map[[32]byte]bool{}
+	for _, entry := range entries {
+		expectedProofs[entry.proof] = true
+	}
+	proofItems, e := os.ReadDir(filepath.Join(view, "proofs"))
+	if e != nil || len(proofItems) != len(expectedProofs) {
+		return nil, 0, nil, "", false
+	}
+	for _, item := range proofItems {
+		raw, e := hex.DecodeString(item.Name())
+		if e != nil || len(raw) != 32 {
+			return nil, 0, nil, "", false
+		}
+		var id [32]byte
+		copy(id[:], raw)
+		if item.IsDir() || !expectedProofs[id] {
+			return nil, 0, nil, "", false
+		}
+	}
+	return entries, n, frontier, cp, true
+}
+func persistFile(dir string, id [32]byte, data []byte) bool {
+	path := filepath.Join(dir, fmt.Sprintf("%x", id))
+	if old, e := os.ReadFile(path); e == nil {
+		return bytes.Equal(old, data)
+	}
+	return writeSync(path, data)
+}
+func wrciAvailable(data []byte) ([]corpusEntry, map[[32]byte][32]byte, bool) {
+	if len(data) < 11 || !bytes.Equal(data[:7], []byte{'W', 'R', 'C', 'I', 0, 1, 1}) {
+		return nil, nil, false
+	}
+	p := data[11:]
+	offset := 0
+	count, ok := readU32(p, &offset)
+	if !ok {
+		return nil, nil, false
+	}
+	entries := []corpusEntry{}
+	for n := uint32(0); n < count; n++ {
+		id, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		kind, deps, formula, used, ok := parseContentNode(p[offset:])
+		if !ok {
+			return nil, nil, false
+		}
+		content := append([]byte{}, p[offset:offset+used]...)
+		offset += used
+		if kind == 1 {
+			_, _, used, ok = node(p[offset:])
+			if !ok {
+				return nil, nil, false
+			}
+			offset += used
+		}
+		entries = append(entries, corpusEntry{id, kind, content, formula, nil, deps})
+	}
+	n, ok := readU32(p, &offset)
+	if !ok {
+		return nil, nil, false
+	}
+	certs := map[[32]byte][32]byte{}
+	for i := uint32(0); i < n; i++ {
+		oid, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		cid, ok := readID(p, &offset)
+		if !ok {
+			return nil, nil, false
+		}
+		certs[oid] = cid
+	}
+	return entries, certs, true
+}
+func validateCandidateStore(view string, request []byte, entries []journalEntry) ([32]byte, [32]byte, []byte, []byte, []corpusEntry, int, bool) {
+	var zero [32]byte
+	if bytes.HasPrefix(request, []byte{'W', 'R', 'P', 'F'}) {
+		formula, ok := checkProof(request)
+		if !ok {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		claim := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), formula...))
+		proof := sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), request...))
+		return claim, proof, append([]byte{}, formula...), append([]byte{}, request...), nil, 0, true
+	}
+	if bytes.HasPrefix(request, []byte{'W', 'R', 'C', 'I'}) {
+		claimNode, proofBytes, ok := checkCorpusInput(request)
+		if !ok {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		claim := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), claimNode...))
+		proof := sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), proofBytes...))
+		accepted, ok := acceptedFrom(entries)
+		if !ok {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		available, certs, ok := wrciAvailable(request)
+		if !ok {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		additions := []corpusEntry{}
+		for _, item := range available {
+			if item.kind == 1 {
+				stored, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", item.id)))
+				if e != nil || !accepted[item.id] || !bytes.Equal(stored, item.content) {
+					return zero, zero, nil, nil, nil, 0, false
+				}
+			} else {
+				cert, found := certs[item.id]
+				if !found || !accepted[cert] {
+					return zero, zero, nil, nil, nil, 0, false
+				}
+				additions = append(additions, item)
+			}
+		}
+		return claim, proof, claimNode, proofBytes, additions, 0, true
+	}
+	claim, proof, claimNode, ok := thinIDs(request)
+	if !ok {
+		return zero, zero, nil, nil, nil, 0, false
+	}
+	_, deps, _, _, ok := parseContentNode(claimNode)
+	if !ok {
+		return zero, zero, nil, nil, nil, 0, false
+	}
+	acceptedIDs, ok := acceptedFrom(entries)
+	if !ok {
+		return zero, zero, nil, nil, nil, 0, false
+	}
+	corpusEntries := []corpusEntry{}
+	indexes := map[[32]byte]int{}
+	accepted := map[[32]byte]bool{}
+	reads := 0
+	for _, d := range deps {
+		if !acceptedIDs[d.id] {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		content, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)))
+		if e != nil {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		kind, children, formula, used, ok := parseContentNode(content)
+		if !ok || used != len(content) || kind != d.kind {
+			return zero, zero, nil, nil, nil, 0, false
+		}
+		indexes[d.id] = len(corpusEntries)
+		corpusEntries = append(corpusEntries, corpusEntry{d.id, kind, content, formula, nil, children})
+		accepted[d.id] = true
+		reads++
+	}
+	checked, ok := checkCorpusProof(request, corpusEntries, indexes, accepted)
+	if !ok || !bytes.Equal(checked, claimNode) {
+		return zero, zero, nil, nil, nil, 0, false
+	}
+	return claim, proof, claimNode, append([]byte{}, request...), nil, reads, true
+}
+func writeDerived(view string, entries []journalEntry, frontier []frontierEntry) bool {
+	for _, name := range []string{"authorizations", "certifications", "indexes", "offsets", "tiles", "cache"} {
+		dir := filepath.Join(view, name)
+		if os.MkdirAll(dir, 0700) != nil {
+			return false
+		}
+		if !writeSync(filepath.Join(dir, "root"), []byte(storeCheckpoint(uint64(len(entries)), frontier))) {
+			return false
+		}
+	}
+	leaves := make([][32]byte, len(entries))
+	journalOffset := 15
+	for i, e := range entries {
+		leaves[i] = admissionLeaf(e.claim, e.proof)
+	}
+	for i, e := range entries {
+		ids := [][32]byte{e.claim}
+		if bytes.HasPrefix(e.request, []byte{'W', 'R', 'P', 'F'}) {
+			id, _, _, ok := reusableBare(e.request)
+			if !ok {
+				return false
+			}
+			ids = append(ids, id)
+		} else {
+			var claim []byte
+			var ok bool
+			if bytes.HasPrefix(e.request, []byte{'W', 'R', 'C', 'I'}) {
+				claim, _, ok = checkCorpusInput(e.request)
+			} else {
+				_, _, claim, ok = thinIDs(e.request)
+			}
+			if !ok {
+				return false
+			}
+			_, deps, _, _, ok := parseContentNode(claim)
+			if !ok {
+				return false
+			}
+			for _, d := range deps {
+				ids = append(ids, d.id)
+			}
+		}
+		path, ok := merklePath(leaves, i)
+		if !ok {
+			return false
+		}
+		for _, id := range ids {
+			text := fmt.Sprintf("%d %d %x %x %d %x\n", i, journalOffset, e.claim, e.proof, len(e.request), sha256.Sum256(e.request))
+			for _, step := range path {
+				side := "R"
+				if step.left {
+					side = "L"
+				}
+				text += fmt.Sprintf("%s %x\n", side, step.hash)
+			}
+			p := filepath.Join(view, "indexes", fmt.Sprintf("%x", id))
+			os.Remove(p)
+			if !writeSync(p, []byte(text)) {
+				return false
+			}
+			a := filepath.Join(view, "authorizations", fmt.Sprintf("%x", id))
+			os.Remove(a)
+			if !writeSync(a, []byte(fmt.Sprintf("%d %x %x\n", i, e.claim, e.proof))) {
+				return false
+			}
+		}
+		if bytes.HasPrefix(e.request, []byte{'W', 'R', 'C', 'I'}) {
+			_, certs, ok := wrciAvailable(e.request)
+			if !ok {
+				return false
+			}
+			for object, claim := range certs {
+				p := filepath.Join(view, "certifications", fmt.Sprintf("%x", object))
+				os.Remove(p)
+				if !writeSync(p, []byte(fmt.Sprintf("%x\n", claim))) {
+					return false
+				}
+			}
+		}
+		journalOffset += 68 + len(e.request)
+	}
+	return true
+}
+
+type pathStep struct {
+	left bool
+	hash [32]byte
+}
+
+func subtreeRoot(leaves [][32]byte) ([32]byte, bool) {
+	var zero [32]byte
+	if len(leaves) == 1 {
+		return leaves[0], true
+	}
+	if len(leaves) == 0 {
+		return zero, false
+	}
+	k := 1
+	for k*2 < len(leaves) {
+		k *= 2
+	}
+	left, ok := subtreeRoot(leaves[:k])
+	if !ok {
+		return zero, false
+	}
+	right, ok := subtreeRoot(leaves[k:])
+	if !ok {
+		return zero, false
+	}
+	b := append([]byte{1}, left[:]...)
+	b = append(b, right[:]...)
+	return sha256.Sum256(b), true
+}
+func merklePath(leaves [][32]byte, index int) ([]pathStep, bool) {
+	if index < 0 || index >= len(leaves) {
+		return nil, false
+	}
+	if len(leaves) == 1 {
+		return nil, true
+	}
+	k := 1
+	for k*2 < len(leaves) {
+		k *= 2
+	}
+	if index < k {
+		p, ok := merklePath(leaves[:k], index)
+		if !ok {
+			return nil, false
+		}
+		root, ok := subtreeRoot(leaves[k:])
+		return append(p, pathStep{false, root}), ok
+	}
+	p, ok := merklePath(leaves[k:], index-k)
+	if !ok {
+		return nil, false
+	}
+	root, ok := subtreeRoot(leaves[:k])
+	return append(p, pathStep{true, root}), ok
+}
+func authDependency(view string, id [32]byte, root [32]byte) bool {
+	data, e := os.ReadFile(filepath.Join(view, "indexes", fmt.Sprintf("%x", id)))
+	if e != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	head := strings.Split(lines[0], " ")
+	if len(head) != 6 {
+		return false
+	}
+	offset, e := strconv.ParseInt(head[1], 10, 64)
+	if e != nil {
+		return false
+	}
+	claimBytes, e := hex.DecodeString(head[2])
+	if e != nil {
+		return false
+	}
+	proofBytes, e := hex.DecodeString(head[3])
+	if e != nil {
+		return false
+	}
+	var claim, proof [32]byte
+	copy(claim[:], claimBytes)
+	copy(proof[:], proofBytes)
+	requestLen, e := strconv.Atoi(head[4])
+	if e != nil || requestLen < 0 {
+		return false
+	}
+	requestHashBytes, e := hex.DecodeString(head[5])
+	if e != nil || len(requestHashBytes) != 32 {
+		return false
+	}
+	journal, e := os.Open(filepath.Join(view, "journal"))
+	if e != nil {
+		return false
+	}
+	defer journal.Close()
+	record := make([]byte, 68+requestLen)
+	if _, e = journal.ReadAt(record, offset); e != nil {
+		return false
+	}
+	actualRequestHash := sha256.Sum256(record[68:])
+	if !bytes.Equal(record[:32], claim[:]) || !bytes.Equal(record[32:64], proof[:]) || int(binary.BigEndian.Uint32(record[64:68])) != requestLen || !bytes.Equal(actualRequestHash[:], requestHashBytes) {
+		return false
+	}
+	digest := admissionLeaf(claim, proof)
+	for _, line := range lines[1:] {
+		parts := strings.Split(line, " ")
+		if len(parts) != 2 {
+			return false
+		}
+		raw, e := hex.DecodeString(parts[1])
+		if e != nil {
+			return false
+		}
+		var sibling [32]byte
+		copy(sibling[:], raw)
+		var b []byte
+		if parts[0] == "L" {
+			b = append([]byte{1}, sibling[:]...)
+			b = append(b, digest[:]...)
+		} else if parts[0] == "R" {
+			b = append([]byte{1}, digest[:]...)
+			b = append(b, sibling[:]...)
+		} else {
+			return false
+		}
+		digest = sha256.Sum256(b)
+	}
+	if digest != root {
+		return false
+	}
+	if id == claim {
+		return true
+	}
+	nodeBytes, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", claim)))
+	if e == nil && sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != claim {
+		return false
+	}
+	if e == nil && len(nodeBytes) > 0 && nodeBytes[0] == 0x30 {
+		_, deps, _, _, ok := parseContentNode(nodeBytes)
+		if ok {
+			for _, d := range deps {
+				if d.id == id {
+					return true
+				}
+			}
+		}
+	}
+	p, e := os.ReadFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", proof)))
+	if e == nil && sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), p...)) != proof {
+		return false
+	}
+	if e == nil && bytes.HasPrefix(p, []byte{'W', 'R', 'P', 'F'}) {
+		derived, _, _, ok := reusableBare(p)
+		return ok && derived == id
+	}
+	return false
+}
+func validateCandidateWarm(view string, request []byte, ordinal uint64, expected string) ([32]byte, [32]byte, int, bool) {
+	var zero [32]byte
+	state, e := os.ReadFile(filepath.Join(view, "state"))
+	if e != nil {
+		return zero, zero, 0, false
+	}
+	count, frontier, ok := decodeCorpusStateBytes(state)
+	if !ok || count != ordinal {
+		return zero, zero, 0, false
+	}
+	cp := storeCheckpoint(count, frontier)
+	if cp != expected {
+		return zero, zero, 0, false
+	}
+	meta, e := os.ReadFile(filepath.Join(view, "generation"))
+	if e != nil || string(meta) != fmt.Sprintf("%d:%s\n", ordinal, cp) {
+		return zero, zero, 0, false
+	}
+	if bytes.HasPrefix(request, []byte{'W', 'R', 'P', 'F'}) {
+		formula, ok := checkProof(request)
+		if !ok {
+			return zero, zero, 0, false
+		}
+		return sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), formula...)), sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), request...)), 0, true
+	}
+	claim, proof, claimNode, ok := thinIDs(request)
+	if !ok {
+		return zero, zero, 0, false
+	}
+	_, deps, _, _, ok := parseContentNode(claimNode)
+	if !ok {
+		return zero, zero, 0, false
+	}
+	root := frontierRoot(frontier)
+	entries := []corpusEntry{}
+	indexes := map[[32]byte]int{}
+	accepted := map[[32]byte]bool{}
+	for _, d := range deps {
+		if !authDependency(view, d.id, root) {
+			return zero, zero, 0, false
+		}
+		content, e := os.ReadFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", d.id)))
+		if e != nil {
+			return zero, zero, 0, false
+		}
+		kind, children, formula, used, ok := parseContentNode(content)
+		domain := "WRELA-CLAIM-ID-V1"
+		if d.kind == 2 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1"
+		}
+		if !ok || kind != d.kind || used != len(content) || sha256.Sum256(append(append([]byte(domain), 0), content...)) != d.id {
+			return zero, zero, 0, false
+		}
+		indexes[d.id] = len(entries)
+		entries = append(entries, corpusEntry{d.id, kind, content, formula, nil, children})
+		accepted[d.id] = true
+	}
+	checked, ok := checkCorpusProof(request, entries, indexes, accepted)
+	if !ok || !bytes.Equal(checked, claimNode) {
+		return zero, zero, 0, false
+	}
+	return claim, proof, len(entries), true
+}
+func prepareStore(prior, candidate, priorCP, nextCP, dest string, ordinal uint64) (string, bool) {
+	entries, count, frontier, cp, ok := validateStore(prior, ordinal-1)
+	if !ok || cp != priorCP {
+		return "", false
+	}
+	request, ok := readLimited(candidate)
+	if !ok {
+		return "", false
+	}
+	claim, proof, claimNode, proofBytes, additions, _, ok := validateCandidateStore(prior, request, entries)
+	if !ok {
+		return "", false
+	}
+	next, newFrontier, ok := appendFrontier(count, frontier, admissionLeaf(claim, proof))
+	if !ok || next != ordinal || storeCheckpoint(next, newFrontier) != nextCP {
+		return "", false
+	}
+	if !copyTree(prior, dest) {
+		return "", false
+	}
+	for _, n := range []string{"authorizations", "certifications", "indexes", "offsets", "tiles", "cache"} {
+		os.RemoveAll(filepath.Join(dest, n))
+	}
+	for _, n := range []string{"journal", "state", "generation"} {
+		if os.Remove(filepath.Join(dest, n)) != nil {
+			return "", false
+		}
+	}
+	if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !writeSync(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), request) {
+		return "", false
+	}
+	for _, item := range additions {
+		if !persistFile(filepath.Join(dest, "nodes"), item.id, item.content) {
+			return "", false
+		}
+	}
+	if bytes.HasPrefix(request, []byte{'W', 'R', 'P', 'F'}) {
+		id, content, record, ok := reusableBare(request)
+		if !ok || !persistFile(filepath.Join(dest, "nodes"), id, content) {
+			return "", false
+		}
+		recordPath := filepath.Join(dest, "records", fmt.Sprintf("%x", id))
+		if _, e := os.Stat(recordPath); os.IsNotExist(e) && !writeSync(recordPath, record) {
+			return "", false
+		}
+	}
+	entries = append(entries, journalEntry{claim, proof, request})
+	journal, ok := encodeJournal(entries)
+	if !ok || !writeSync(filepath.Join(dest, "journal"), journal) || !writeSync(filepath.Join(dest, "state"), encodeStoreState(next, newFrontier)) || !writeSync(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", next, nextCP))) || !writeDerived(dest, entries, newFrontier) {
+		return "", false
+	}
+	return fmt.Sprintf("PREPARED claim=%x proof=%x checkpoint=%s frontier=%x\n", claim, proof, nextCP, encodeStoreState(next, newFrontier)), true
+}
+func ordinalFromView(view string) (uint64, bool) {
+	data, e := os.ReadFile(filepath.Join(view, "journal"))
+	if e != nil {
+		return 0, false
+	}
+	entries, ok := parseJournal(data)
+	return uint64(len(entries)), ok
+}
+func countIdentities(view string) (int, bool) {
+	nodes, e := os.ReadDir(filepath.Join(view, "nodes"))
+	if e != nil {
+		return 0, false
+	}
+	proofs, e := os.ReadDir(filepath.Join(view, "proofs"))
+	return len(nodes) + len(proofs), e == nil
+}
+func reconstructStore(source, dest string, ordinal uint64, replay bool) (string, bool) {
+	data, e := os.ReadFile(filepath.Join(source, "journal"))
+	if e != nil {
+		return "", false
+	}
+	sourceEntries, ok := parseJournal(data)
+	if !ok || uint64(len(sourceEntries)) != ordinal || os.Mkdir(dest, 0700) != nil {
+		return "", false
+	}
+	for _, n := range []string{"nodes", "proofs", "records", "requests"} {
+		if os.Mkdir(filepath.Join(dest, n), 0700) != nil {
+			return "", false
+		}
+	}
+	entries := []journalEntry{}
+	frontier := []frontierEntry{}
+	count := uint64(0)
+	loads := 0
+	for _, expected := range sourceEntries {
+		claim, proof, claimNode, proofBytes, additions, reads, ok := validateCandidateStore(dest, expected.request, entries)
+		if !ok || claim != expected.claim || proof != expected.proof {
+			return "", false
+		}
+		sourceClaim, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", claim)))
+		if e != nil || !bytes.Equal(sourceClaim, claimNode) {
+			return "", false
+		}
+		sourceProof, e := os.ReadFile(filepath.Join(source, "proofs", fmt.Sprintf("%x", proof)))
+		if e != nil || !bytes.Equal(sourceProof, proofBytes) {
+			return "", false
+		}
+		for _, item := range additions {
+			sourceNode, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", item.id)))
+			if e != nil || !bytes.Equal(sourceNode, item.content) {
+				return "", false
+			}
+		}
+		if !persistFile(filepath.Join(dest, "nodes"), claim, claimNode) || !persistFile(filepath.Join(dest, "proofs"), proof, proofBytes) || !writeSync(filepath.Join(dest, "requests", fmt.Sprintf("%x", proof)), expected.request) {
+			return "", false
+		}
+		for _, item := range additions {
+			if !persistFile(filepath.Join(dest, "nodes"), item.id, item.content) {
+				return "", false
+			}
+		}
+		if bytes.HasPrefix(expected.request, []byte{'W', 'R', 'P', 'F'}) {
+			id, content, record, ok := reusableBare(expected.request)
+			sourceNode, e := os.ReadFile(filepath.Join(source, "nodes", fmt.Sprintf("%x", id)))
+			if e != nil || !bytes.Equal(sourceNode, content) {
+				return "", false
+			}
+			if !ok || !persistFile(filepath.Join(dest, "nodes"), id, content) {
+				return "", false
+			}
+			p := filepath.Join(dest, "records", fmt.Sprintf("%x", id))
+			if _, e := os.Stat(p); os.IsNotExist(e) && !writeSync(p, record) {
+				return "", false
+			}
+		}
+		entries = append(entries, expected)
+		count, frontier, ok = appendFrontier(count, frontier, admissionLeaf(claim, proof))
+		if !ok {
+			return "", false
+		}
+		if reads < 1 {
+			reads = 1
+		}
+		loads += reads
+	}
+	cp := storeCheckpoint(count, frontier)
+	journal, ok := encodeJournal(entries)
+	if !ok || !writeSync(filepath.Join(dest, "journal"), journal) || !writeSync(filepath.Join(dest, "state"), encodeStoreState(count, frontier)) || !writeSync(filepath.Join(dest, "generation"), []byte(fmt.Sprintf("%d:%s\n", count, cp))) || !writeDerived(dest, entries, frontier) {
+		return "", false
+	}
+	identities, _ := countIdentities(dest)
+	if replay {
+		return fmt.Sprintf("REPLAYED admissions=%d identities=%d checkpoint=%s mode=cold proof_replays=%d corpus_nodes_loaded=%d\n", count, identities, cp, count, loads), true
+	}
+	return fmt.Sprintf("REBUILT checkpoint=%s caches=discarded\n", cp), true
+}
+func storeDispatch(args []string) bool {
+	if len(args) < 2 || !strings.HasPrefix(args[1], "--store-") {
+		return false
+	}
+	command, output, ok := args[1], "", false
+	switch command {
+	case "--store-init":
+		if len(args) == 4 && args[3] == "0" {
+			view := args[2]
+			ok = os.Mkdir(view, 0700) == nil
+			for _, n := range []string{"nodes", "proofs", "records", "requests"} {
+				ok = ok && os.Mkdir(filepath.Join(view, n), 0700) == nil
+			}
+			frontier := []frontierEntry{}
+			journal, _ := encodeJournal(nil)
+			cp := storeCheckpoint(0, frontier)
+			ok = ok && writeSync(filepath.Join(view, "journal"), journal) && writeSync(filepath.Join(view, "state"), encodeStoreState(0, frontier)) && writeSync(filepath.Join(view, "generation"), []byte("0:"+cp+"\n")) && writeDerived(view, nil, frontier)
+			output = cp + "\n"
+		}
+	case "--store-validate":
+		if len(args) == 4 {
+			if ordinal, e := strconv.ParseUint(args[3], 10, 64); e == nil {
+				_, _, _, cp, valid := validateStore(args[2], ordinal)
+				ok = valid
+				output = cp + "\n"
+			}
+		}
+	case "--store-propose":
+		if len(args) == 5 {
+			if ordinal, valid := ordinalFromView(args[2]); valid {
+				entries, count, frontier, cp, valid := validateStore(args[2], ordinal)
+				if valid && cp == args[4] {
+					if request, valid := readLimited(args[3]); valid {
+						claim, proof, _, _, _, _, valid := validateCandidateStore(args[2], request, entries)
+						if valid {
+							if next, newFrontier, valid := appendFrontier(count, frontier, admissionLeaf(claim, proof)); valid {
+								ok = true
+								output = fmt.Sprintf("PROPOSE claim=%x proof=%x checkpoint=%s frontier=%x\n", claim, proof, storeCheckpoint(next, newFrontier), encodeStoreState(next, newFrontier))
+							}
+						}
+					}
+				}
+			}
+		}
+	case "--store-prepare":
+		if len(args) == 8 {
+			if ordinal, e := strconv.ParseUint(args[7], 10, 64); e == nil {
+				output, ok = prepareStore(args[2], args[3], args[4], args[5], args[6], ordinal)
+			}
+		}
+	case "--store-warm":
+		if len(args) == 6 {
+			if ordinal, e := strconv.ParseUint(args[4], 10, 64); e == nil {
+				if request, valid := readLimited(args[3]); valid {
+					claim, proof, reads, valid := validateCandidateWarm(args[2], request, ordinal, args[5])
+					if valid {
+						ok = true
+						output = fmt.Sprintf("ACCEPT claim=%x proof=%x mode=warm dependency_reads=%d proof_replays=0 corpus_nodes_loaded=%d\n", claim, proof, reads, reads)
+					}
+				}
+			}
+		}
+	case "--store-rebuild", "--store-replay":
+		if len(args) == 5 {
+			if ordinal, e := strconv.ParseUint(args[4], 10, 64); e == nil {
+				output, ok = reconstructStore(args[2], args[3], ordinal, command == "--store-replay")
+			}
+		}
+	}
+	if !ok {
+		reject()
+	}
+	fmt.Print(output)
+	return true
+}
+
 func main() {
+	if storeDispatch(os.Args) {
+		return
+	}
 	if len(os.Args) == 5 && os.Args[1] == "--propose" {
 		candidate, err := os.Open(os.Args[2])
 		if err != nil {

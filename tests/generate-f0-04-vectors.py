@@ -312,6 +312,7 @@ cumulative_steps = [node(1, cumulative_prefix + u32(0)) for _ in range(13)] + [s
 negative["wrci-cumulative-judgment-limit"] = corpus([(base_id, base_claim, base_evidence)], [], [], proof(dependent_claim, cumulative_steps))
 
 out = pathlib.Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
+(out / "unique-foundation.proof").write_bytes(unique_evidence[5:])
 rows = []
 for name, data in positive.items():
     path = out / ("accept-" + name + ".corpus"); path.write_bytes(data)

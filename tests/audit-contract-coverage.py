@@ -8,7 +8,7 @@ import sys
 REQUIRED_CLASSES = {
     "accept-wrpf", "accept-wrfm", "accept-wrci", "reject-wrpi",
     "accept-terms-formulas", "accept-rules-01-14", "accept-rules-15-23",
-    "accept-corpus-rules-01-14", "accept-rule-24", "accept-corpus-nodes", "reject-invocation",
+    "accept-corpus-rules-01-14", "paired-rule-modes", "accept-rule-24", "accept-corpus-nodes", "reject-invocation",
     "reject-resource", "reject-canonical", "reject-scope", "reject-derivation",
     "reject-foundation", "reject-dependency", "reject-prior-state",
     "reject-process", "persistent-authority", "journal-boundaries",
@@ -18,7 +18,7 @@ REQUIRED_CLASSES = {
 
 def execute_manifests(build, checkers):
     executed = set()
-    for family in ("f0-02", "f0-03", "f0-04"):
+    for family in ("f0-02", "f0-03", "f0-04", "rule-mode-pairs"):
         manifest = build / f"{family}-vectors" / "manifest.tsv"
         for line in manifest.read_text().splitlines():
             disposition, label, path, expected = line.split("\t")

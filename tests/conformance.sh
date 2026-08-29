@@ -11,6 +11,8 @@ foundation_vector_dir="$build_dir/f0-03-vectors"
 python3 "$repo/tests/generate-f0-03-vectors.py" "$foundation_vector_dir"
 reuse_vector_dir="$build_dir/f0-04-vectors"
 python3 "$repo/tests/generate-f0-04-vectors.py" "$reuse_vector_dir"
+rule_pair_dir="$build_dir/rule-mode-pairs-vectors"
+python3 "$repo/tests/generate-rule-mode-pairs.py" "$vector_dir" "$rule_pair_dir"
 
 assert_acceptance_agreement() {
   proof=$1
@@ -108,12 +110,15 @@ corpus_rule_controls=0
 corpus_rule_mutants=0
 corpus_reuse_controls=0
 corpus_reuse_mutants=0
+tag24_object_controls=0
+tag24_object_mutants=0
 while IFS="	" read -r disposition label vector expected; do
   case "$disposition" in
     accept)
       assert_acceptance_agreement "$vector" "$expected" "$label"
       case "$label" in corpus-rule-??) corpus_rule_controls=$((corpus_rule_controls + 1)) ;; esac
       case "$label" in corpus-rule-24-reuse-control) corpus_reuse_controls=$((corpus_reuse_controls + 1)) ;; esac
+      case "$label" in corpus-rule-24-derived-object-claim) tag24_object_controls=$((tag24_object_controls + 1)) ;; esac
       ;;
     reject)
       assert_rejects "$rust_checker" "$vector" "$label"
@@ -123,6 +128,7 @@ while IFS="	" read -r disposition label vector expected; do
         corpus-rule-24-mutation) corpus_reuse_mutants=$((corpus_reuse_mutants + 1)) ;;
         corpus-rule-??-mutation) corpus_rule_mutants=$((corpus_rule_mutants + 1)) ;;
       esac
+      case "$label" in corpus-rule-24-derived-object-*) tag24_object_mutants=$((tag24_object_mutants + 1)) ;; esac
       ;;
     *) printf 'unknown reuse vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
   esac
@@ -142,6 +148,11 @@ if [ "$corpus_reuse_controls" -ne 1 ] || [ "$corpus_reuse_mutants" -ne 1 ]; then
     "$corpus_reuse_controls" "$corpus_reuse_mutants" >&2
   exit 1
 fi
+if [ "$tag24_object_controls" -ne 1 ] || [ "$tag24_object_mutants" -ne 6 ]; then
+  printf 'expected one Derived Object tag-24 control and six mutants, found controls=%s mutants=%s\n' \
+    "$tag24_object_controls" "$tag24_object_mutants" >&2
+  exit 1
+fi
 
 printf '%s\n' 'conformance: accepted Claims are reusable by canonical dependency identity'
 printf '%s\n' 'conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim'
@@ -150,7 +161,23 @@ printf '%s\n' 'conformance: dependency cycles, kinds, availability, and declarat
 printf '%s\n' 'conformance: corpus dependency counts and judgment budgets reject before allocation'
 printf '%s\n' 'conformance: names do not affect Formal Object, Claim, or Proof identity'
 printf '%s\n' 'conformance: every corpus-aware rule 01-14 and 24 accepts with a mutation-sensitive rejection pair'
+printf '%s\n' 'conformance: tag 24 reuses object-bearing Claims only with exact explicit object dependencies'
 printf '%s\n' 'conformance: corpus rule premises, inserted formulas, terms, and templates cannot smuggle object dependencies'
+
+rule_pair_count=0
+while IFS="	" read -r disposition label vector expected; do
+  case "$disposition" in
+    accept) assert_acceptance_agreement "$vector" "$expected" "object-free corpus pair: $label" ;;
+    reject)
+      assert_rejects "$rust_checker" "$vector" "object-free corpus pair: $label"
+      assert_rejects "$go_checker" "$vector" "object-free corpus pair: $label"
+      ;;
+    *) printf 'unknown rule-mode pair disposition: %s\n' "$disposition" >&2; exit 1 ;;
+  esac
+  rule_pair_count=$((rule_pair_count + 1))
+done < "$rule_pair_dir/manifest.tsv"
+[ "$rule_pair_count" -eq 43 ]
+printf '%s\n' 'conformance: all object-free rule controls and mutants have identical bare and corpus judgments'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

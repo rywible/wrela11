@@ -580,13 +580,19 @@ inventory above.
 Before a Corpus Proof rule is accepted, every tag-`07` reference in its declared
 judgment (all premises already retained, every context formula, and the
 conclusion) and every rule argument that contains a formula or term (the tag-`02`
-inserted formula, tag-`10` substitution term, and tag-`14` template) MUST resolve
-to an available certified Derived Object and MUST be among the candidate Claim's
-declared object dependencies. The object dependency set of the candidate Claim
-is still exactly the set appearing in its closed formula; an auxiliary premise
-or argument cannot smuggle in another object. Missing, unavailable, wrong-kind,
-or undeclared references REJECT. Claim dependencies remain governed solely by
-tag `24`; primitive logical inference cannot silently consume an accepted Claim.
+inserted formula, tag-`10` substitution term, tag-`11` reflexivity term, and
+tag-`14` template) MUST resolve to an available certified Derived Object and
+MUST be among the candidate Claim's declared object dependencies. This audit is
+exhaustive over every formula- or term-valued rule argument; the other primitive
+rule arguments are only premise or context indices. The object dependency set of
+the candidate Claim is still exactly the set appearing in its closed formula; an
+auxiliary premise or argument cannot smuggle in another object. Missing,
+unavailable, wrong-kind, or undeclared references REJECT. Claim dependencies
+remain governed solely by tag `24`; primitive logical inference cannot silently
+consume an accepted Claim. Tag `24` reuses the exact accepted formula, including
+all of its tag-`07` references, but the candidate Claim MUST independently
+declare those object dependencies and make the same objects available and
+certified; the reused Claim dependency alone does not import them implicitly.
 
 Every Corpus Proof step uses the same 65,536-byte per-judgment-prefix and
 524,288-byte cumulative judgment-prefix limits as a bare Proof. Each prefix is

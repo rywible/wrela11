@@ -348,71 +348,6 @@ fn scan_judgment(data: &[u8]) -> Option<usize> {
     Some(offset)
 }
 
-fn lifted_term(term: &Term, amount: u32, cutoff: u32) -> Option<Term> {
-    if term.0 < cutoff {
-        Some(term.clone())
-    } else {
-        Some(Term(term.0.checked_add(amount)?))
-    }
-}
-
-fn lift(formula: &Formula, amount: u32, cutoff: u32) -> Option<Formula> {
-    Some(match formula {
-        Formula::Member(a, b) => Formula::Member(
-            lifted_term(a, amount, cutoff)?,
-            lifted_term(b, amount, cutoff)?,
-        ),
-        Formula::Equal(a, b) => Formula::Equal(
-            lifted_term(a, amount, cutoff)?,
-            lifted_term(b, amount, cutoff)?,
-        ),
-        Formula::False => Formula::False,
-        Formula::Implies(a, b) => Formula::Implies(
-            Box::new(lift(a, amount, cutoff)?),
-            Box::new(lift(b, amount, cutoff)?),
-        ),
-        Formula::Forall(body) => {
-            Formula::Forall(Box::new(lift(body, amount, cutoff.checked_add(1)?)?))
-        }
-    })
-}
-
-fn substitute_term(term: &Term, replacement: &Term, binders: u32) -> Option<Term> {
-    if term.0 == binders {
-        lifted_term(replacement, binders, 0)
-    } else if term.0 > binders {
-        Some(Term(term.0 - 1))
-    } else {
-        Some(term.clone())
-    }
-}
-
-fn substitute(formula: &Formula, replacement: &Term, binders: u32) -> Option<Formula> {
-    Some(match formula {
-        Formula::Member(a, b) => Formula::Member(
-            substitute_term(a, replacement, binders)?,
-            substitute_term(b, replacement, binders)?,
-        ),
-        Formula::Equal(a, b) => Formula::Equal(
-            substitute_term(a, replacement, binders)?,
-            substitute_term(b, replacement, binders)?,
-        ),
-        Formula::False => Formula::False,
-        Formula::Implies(a, b) => Formula::Implies(
-            Box::new(substitute(a, replacement, binders)?),
-            Box::new(substitute(b, replacement, binders)?),
-        ),
-        Formula::Forall(body) => Formula::Forall(Box::new(substitute(
-            body,
-            replacement,
-            binders.checked_add(1)?,
-        )?)),
-    })
-}
-
-fn same_frame(a: &Judgment, b: &Judgment) -> bool {
-    a.depth == b.depth && a.context == b.context
-}
 
 fn check_proof(data: &[u8]) -> Option<&[u8]> {
     if data.len() < 11 || data.len() > 1 << 20 || &data[..7] != b"WRPF\0\x01\x01" {
@@ -434,8 +369,9 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
     }
     let mut rest = &payload[claim_len + 4..];
     let mut steps: Vec<Step> = Vec::with_capacity(count as usize);
+    let mut extended_steps: Vec<ExtendedJudgment> = Vec::with_capacity(count as usize);
     let mut tape_judgment_bytes = 0usize;
-    for i in 0..count {
+    for _ in 0..count {
         let (rule, body, used) = node(rest)?;
         rest = &rest[used..];
         let judgment_bytes = scan_judgment(body)?;
@@ -450,206 +386,21 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
         if offset != judgment_bytes {
             return None;
         }
-        let prior = |index: u32| -> Option<&Judgment> {
-            (index < i).then(|| &steps[index as usize].judgment)
+        let extended_judgment = ExtendedJudgment {
+            depth: judgment.depth,
+            context: judgment.context.iter().map(encode_formula).collect(),
+            conclusion: encode_formula(&judgment.conclusion),
         };
+        let no_objects = HashSet::new();
         match rule {
-            1 => {
-                let index = take_u32(body, &mut offset)? as usize;
-                if offset != body.len() || judgment.context.get(index) != Some(&judgment.conclusion)
-                {
-                    return None;
-                }
-            }
-            2 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let at = take_u32(body, &mut offset)? as usize;
-                let (inserted, n) = parse_formula(&body[offset..], judgment.depth, 1)?;
-                offset += n;
-                let mut expected = p.context.clone();
-                if at > expected.len() {
-                    return None;
-                }
-                expected.insert(at, inserted);
-                if offset != body.len()
-                    || p.depth != judgment.depth
-                    || p.conclusion != judgment.conclusion
-                    || expected != judgment.context
-                {
-                    return None;
-                }
-            }
-            3 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let at = take_u32(body, &mut offset)? as usize;
-                let mut expected = judgment.context.clone();
-                let duplicate = expected.get(at)?.clone();
-                expected.insert(at + 1, duplicate);
-                if offset != body.len()
-                    || p.depth != judgment.depth
-                    || p.conclusion != judgment.conclusion
-                    || p.context != expected
-                {
-                    return None;
-                }
-            }
-            4 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let at = take_u32(body, &mut offset)? as usize;
-                let mut expected = p.context.clone();
-                if at + 1 >= expected.len() {
-                    return None;
-                }
-                expected.swap(at, at + 1);
-                if offset != body.len()
-                    || p.depth != judgment.depth
-                    || p.conclusion != judgment.conclusion
-                    || expected != judgment.context
-                {
-                    return None;
-                }
-            }
-            5 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                if offset != body.len()
-                    || !same_frame(p, &judgment)
-                    || p.conclusion != Formula::False
-                {
-                    return None;
-                }
-            }
-            6 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Implies(a, b) = &judgment.conclusion else {
-                    return None;
-                };
-                let mut expected = judgment.context.clone();
-                expected.push((**a).clone());
-                if offset != body.len()
-                    || p.depth != judgment.depth
-                    || p.context != expected
-                    || p.conclusion != **b
-                {
-                    return None;
-                }
-            }
-            7 => {
-                let major = prior(take_u32(body, &mut offset)?)?;
-                let minor = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Implies(a, b) = &major.conclusion else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(major, &judgment)
-                    || !same_frame(minor, &judgment)
-                    || minor.conclusion != **a
-                    || judgment.conclusion != **b
-                {
-                    return None;
-                }
-            }
-            8 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Implies(inner, f1) = &p.conclusion else {
-                    return None;
-                };
-                let Formula::Implies(a, f2) = &**inner else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(p, &judgment)
-                    || **f1 != Formula::False
-                    || **f2 != Formula::False
-                    || **a != judgment.conclusion
-                {
-                    return None;
-                }
-            }
-            9 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Forall(body_formula) = &judgment.conclusion else {
-                    return None;
-                };
-                let lifted_context: Option<Vec<_>> =
-                    judgment.context.iter().map(|f| lift(f, 1, 0)).collect();
-                if offset != body.len()
-                    || p.depth != judgment.depth.checked_add(1)?
-                    || p.context != lifted_context?
-                    || p.conclusion != **body_formula
-                {
-                    return None;
-                }
-            }
-            10 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let (term, n) = parse_term(&body[offset..], judgment.depth)?;
-                offset += n;
-                let Formula::Forall(template) = &p.conclusion else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(p, &judgment)
-                    || substitute(template, &term, 0)? != judgment.conclusion
-                {
-                    return None;
-                }
-            }
-            11 => {
-                let (term, n) = parse_term(&body[offset..], judgment.depth)?;
-                offset += n;
-                if offset != body.len() || judgment.conclusion != Formula::Equal(term.clone(), term)
-                {
-                    return None;
-                }
-            }
-            12 => {
-                let p = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Equal(a, b) = &p.conclusion else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(p, &judgment)
-                    || judgment.conclusion != Formula::Equal(b.clone(), a.clone())
-                {
-                    return None;
-                }
-            }
-            13 => {
-                let left = prior(take_u32(body, &mut offset)?)?;
-                let right = prior(take_u32(body, &mut offset)?)?;
-                let Formula::Equal(a, b) = &left.conclusion else {
-                    return None;
-                };
-                let Formula::Equal(b2, c) = &right.conclusion else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(left, &judgment)
-                    || !same_frame(right, &judgment)
-                    || b != b2
-                    || judgment.conclusion != Formula::Equal(a.clone(), c.clone())
-                {
-                    return None;
-                }
-            }
-            14 => {
-                let equality = prior(take_u32(body, &mut offset)?)?;
-                let property = prior(take_u32(body, &mut offset)?)?;
-                let (template, n) =
-                    parse_formula(&body[offset..], judgment.depth.checked_add(1)?, 1)?;
-                offset += n;
-                let Formula::Equal(a, b) = &equality.conclusion else {
-                    return None;
-                };
-                if offset != body.len()
-                    || !same_frame(equality, &judgment)
-                    || !same_frame(property, &judgment)
-                    || property.conclusion != substitute(&template, a, 0)?
-                    || judgment.conclusion != substitute(&template, b, 0)?
-                {
-                    return None;
-                }
-            }
+            1..=14 => validate_primitive_rule(
+                rule,
+                body,
+                &mut offset,
+                &extended_judgment,
+                &extended_steps,
+                &no_objects,
+            )?,
             15..=21 => {
                 let expected = zf_axioms().get((rule - 15) as usize)?.clone();
                 if offset != body.len()
@@ -683,6 +434,10 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
             }
             _ => return None,
         }
+        if offset != body.len() {
+            return None;
+        }
+        extended_steps.push(extended_judgment);
         steps.push(Step { judgment });
     }
     let final_judgment = &steps.last()?.judgment;
@@ -1008,6 +763,134 @@ fn same_extended_frame(a: &ExtendedJudgment, b: &ExtendedJudgment) -> bool {
     a.depth == b.depth && a.context == b.context
 }
 
+fn validate_primitive_rule(
+    rule: u8,
+    body: &[u8],
+    at: &mut usize,
+    judgment: &ExtendedJudgment,
+    steps: &[ExtendedJudgment],
+    declared_objects: &HashSet<[u8; 32]>,
+) -> Option<()> {
+    let prior = |index: u32| -> Option<&ExtendedJudgment> { steps.get(index as usize) };
+    match rule {
+        1 => {
+            let index = take_u32(body, at)? as usize;
+            if judgment.context.get(index) != Some(&judgment.conclusion) { return None; }
+        }
+        2 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let insertion = take_u32(body, at)? as usize;
+            let inserted_len = scan_extended_formula_len(body.get(*at..)?, judgment.depth, 1)?;
+            let inserted = body[*at..*at + inserted_len].to_vec(); *at += inserted_len;
+            let mut inserted_objects = HashSet::new();
+            scan_extended_formula(&inserted, judgment.depth, 1, &mut inserted_objects)?;
+            let mut expected = premise.context.clone();
+            if insertion > expected.len() { return None; }
+            expected.insert(insertion, inserted);
+            if !inserted_objects.is_subset(declared_objects)
+                || premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                || expected != judgment.context { return None; }
+        }
+        3 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let index = take_u32(body, at)? as usize;
+            let mut expected = judgment.context.clone();
+            let duplicate = expected.get(index)?.clone(); expected.insert(index + 1, duplicate);
+            if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                || premise.context != expected { return None; }
+        }
+        4 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let index = take_u32(body, at)? as usize;
+            let mut expected = premise.context.clone();
+            if index.checked_add(1)? >= expected.len() { return None; }
+            expected.swap(index, index + 1);
+            if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
+                || expected != judgment.context { return None; }
+        }
+        5 => {
+            let premise = prior(take_u32(body, at)?)?;
+            if !same_extended_frame(premise, judgment) || premise.conclusion != encode_node(4, &[])? { return None; }
+        }
+        6 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let (antecedent, consequent) = extended_binary_formula(&judgment.conclusion, 5)?;
+            let mut expected = judgment.context.clone(); expected.push(antecedent);
+            if premise.depth != judgment.depth || premise.context != expected
+                || premise.conclusion != consequent { return None; }
+        }
+        7 => {
+            let major = prior(take_u32(body, at)?)?;
+            let minor = prior(take_u32(body, at)?)?;
+            let (antecedent, consequent) = extended_binary_formula(&major.conclusion, 5)?;
+            if !same_extended_frame(major, judgment) || !same_extended_frame(minor, judgment)
+                || minor.conclusion != antecedent || judgment.conclusion != consequent { return None; }
+        }
+        8 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let (inner, outer_false) = extended_binary_formula(&premise.conclusion, 5)?;
+            let (candidate, inner_false) = extended_binary_formula(&inner, 5)?;
+            let falsity = encode_node(4, &[])?;
+            if !same_extended_frame(premise, judgment) || outer_false != falsity
+                || inner_false != falsity || candidate != judgment.conclusion { return None; }
+        }
+        9 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let forall_body = extended_forall_body(&judgment.conclusion)?;
+            let lifted: Option<Vec<_>> = judgment.context.iter()
+                .map(|formula| lift_extended_formula(formula, 1, 0)).collect();
+            if premise.depth != judgment.depth.checked_add(1)? || premise.context != lifted?
+                || premise.conclusion != forall_body { return None; }
+        }
+        10 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let mut term_objects = HashSet::new();
+            let term_len = scan_extended_term(body.get(*at..)?, judgment.depth, &mut term_objects)?;
+            let term = &body[*at..*at + term_len]; *at += term_len;
+            let template = extended_forall_body(&premise.conclusion)?;
+            if !term_objects.is_subset(declared_objects) || !same_extended_frame(premise, judgment)
+                || substitute_extended_formula(&template, term, 0)? != judgment.conclusion { return None; }
+        }
+        11 => {
+            let mut term_objects = HashSet::new();
+            let term_len = scan_extended_term(body.get(*at..)?, judgment.depth, &mut term_objects)?;
+            let term = &body[*at..*at + term_len]; *at += term_len;
+            let mut pair = term.to_vec(); pair.extend_from_slice(term);
+            if judgment.conclusion != encode_node(3, &pair)? || !term_objects.is_subset(declared_objects) { return None; }
+        }
+        12 => {
+            let premise = prior(take_u32(body, at)?)?;
+            let (left, right) = extended_binary_formula(&premise.conclusion, 3)?;
+            let mut pair = right; pair.extend(left);
+            if !same_extended_frame(premise, judgment) || judgment.conclusion != encode_node(3, &pair)? { return None; }
+        }
+        13 => {
+            let left_premise = prior(take_u32(body, at)?)?;
+            let right_premise = prior(take_u32(body, at)?)?;
+            let (left, middle) = extended_binary_formula(&left_premise.conclusion, 3)?;
+            let (middle2, right) = extended_binary_formula(&right_premise.conclusion, 3)?;
+            let mut pair = left; pair.extend(right);
+            if !same_extended_frame(left_premise, judgment) || !same_extended_frame(right_premise, judgment)
+                || middle != middle2 || judgment.conclusion != encode_node(3, &pair)? { return None; }
+        }
+        14 => {
+            let equality = prior(take_u32(body, at)?)?;
+            let property = prior(take_u32(body, at)?)?;
+            let template_len = scan_extended_formula_len(body.get(*at..)?, judgment.depth.checked_add(1)?, 1)?;
+            let template = body[*at..*at + template_len].to_vec(); *at += template_len;
+            let mut template_objects = HashSet::new();
+            scan_extended_formula(&template, judgment.depth.checked_add(1)?, 1, &mut template_objects)?;
+            let (left, right) = extended_binary_formula(&equality.conclusion, 3)?;
+            if !template_objects.is_subset(declared_objects) || !same_extended_frame(equality, judgment)
+                || !same_extended_frame(property, judgment)
+                || property.conclusion != substitute_extended_formula(&template, &left, 0)?
+                || judgment.conclusion != substitute_extended_formula(&template, &right, 0)? { return None; }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 fn scan_extended_judgment(data: &[u8]) -> Option<usize> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
@@ -1085,7 +968,7 @@ fn check_corpus_proof(
     let mut total = 0usize;
     let mut used_claims = HashSet::new();
     let mut steps: Vec<ExtendedJudgment> = Vec::with_capacity(count as usize);
-    for step_index in 0..count {
+    for _ in 0..count {
         let (rule, body, n) = node(payload.get(offset..)?)?;
         offset += n;
         let prefix = scan_extended_judgment(body)?;
@@ -1113,136 +996,8 @@ fn check_corpus_proof(
         if !objects.is_subset(&declared_objects) {
             return None;
         }
-        let prior = |index: u32| -> Option<&ExtendedJudgment> {
-            (index < step_index).then(|| &steps[index as usize])
-        };
         match rule {
-            1 => {
-                let index = take_u32(body, &mut at)? as usize;
-                if judgment.context.get(index) != Some(&judgment.conclusion) {
-                    return None;
-                }
-            }
-            2 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let insertion = take_u32(body, &mut at)? as usize;
-                let inserted_len = scan_extended_formula_len(body.get(at..)?, judgment.depth, 1)?;
-                let inserted = body[at..at + inserted_len].to_vec(); at += inserted_len;
-                let mut inserted_objects = HashSet::new();
-                scan_extended_formula(&inserted, judgment.depth, 1, &mut inserted_objects)?;
-                let mut expected = premise.context.clone();
-                if insertion > expected.len() { return None; }
-                expected.insert(insertion, inserted);
-                if !inserted_objects.is_subset(&declared_objects)
-                    || premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                    || expected != judgment.context { return None; }
-            }
-            3 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let index = take_u32(body, &mut at)? as usize;
-                let mut expected = judgment.context.clone();
-                let duplicate = expected.get(index)?.clone(); expected.insert(index + 1, duplicate);
-                if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                    || premise.context != expected { return None; }
-            }
-            4 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let index = take_u32(body, &mut at)? as usize;
-                let mut expected = premise.context.clone();
-                if index.checked_add(1)? >= expected.len() { return None; }
-                expected.swap(index, index + 1);
-                if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                    || expected != judgment.context { return None; }
-            }
-            5 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                if !same_extended_frame(premise, &judgment) || premise.conclusion != encode_node(4, &[])? {
-                    return None;
-                }
-            }
-            6 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let (antecedent, consequent) = extended_binary_formula(&judgment.conclusion, 5)?;
-                let mut expected = judgment.context.clone(); expected.push(antecedent);
-                if premise.depth != judgment.depth || premise.context != expected
-                    || premise.conclusion != consequent { return None; }
-            }
-            7 => {
-                let major = prior(take_u32(body, &mut at)?)?;
-                let minor = prior(take_u32(body, &mut at)?)?;
-                let (antecedent, consequent) = extended_binary_formula(&major.conclusion, 5)?;
-                if !same_extended_frame(major, &judgment) || !same_extended_frame(minor, &judgment)
-                    || minor.conclusion != antecedent || judgment.conclusion != consequent { return None; }
-            }
-            8 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let (inner, outer_false) = extended_binary_formula(&premise.conclusion, 5)?;
-                let (candidate, inner_false) = extended_binary_formula(&inner, 5)?;
-                let falsity = encode_node(4, &[])?;
-                if !same_extended_frame(premise, &judgment) || outer_false != falsity
-                    || inner_false != falsity || candidate != judgment.conclusion { return None; }
-            }
-            9 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let forall_body = extended_forall_body(&judgment.conclusion)?;
-                let lifted: Option<Vec<_>> = judgment.context.iter()
-                    .map(|formula| lift_extended_formula(formula, 1, 0)).collect();
-                if premise.depth != judgment.depth.checked_add(1)? || premise.context != lifted?
-                    || premise.conclusion != forall_body { return None; }
-            }
-            10 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let mut term_objects = HashSet::new();
-                let term_len = scan_extended_term(body.get(at..)?, judgment.depth, &mut term_objects)?;
-                let term = &body[at..at + term_len]; at += term_len;
-                let template = extended_forall_body(&premise.conclusion)?;
-                if !term_objects.is_subset(&declared_objects) || !same_extended_frame(premise, &judgment)
-                    || substitute_extended_formula(&template, term, 0)? != judgment.conclusion { return None; }
-            }
-            11 => {
-                let mut term_objects = HashSet::new();
-                let term_n =
-                    scan_extended_term(body.get(at..)?, judgment.depth, &mut term_objects)?;
-                let term = &body[at..at + term_n];
-                at += term_n;
-                let mut pair = term.to_vec();
-                pair.extend_from_slice(term);
-                if judgment.conclusion != encode_node(3, &pair)?
-                    || !term_objects.is_subset(&declared_objects)
-                {
-                    return None;
-                }
-            }
-            12 => {
-                let premise = prior(take_u32(body, &mut at)?)?;
-                let (left, right) = extended_binary_formula(&premise.conclusion, 3)?;
-                let mut pair = right; pair.extend(left);
-                if !same_extended_frame(premise, &judgment)
-                    || judgment.conclusion != encode_node(3, &pair)? { return None; }
-            }
-            13 => {
-                let left_premise = prior(take_u32(body, &mut at)?)?;
-                let right_premise = prior(take_u32(body, &mut at)?)?;
-                let (left, middle) = extended_binary_formula(&left_premise.conclusion, 3)?;
-                let (middle2, right) = extended_binary_formula(&right_premise.conclusion, 3)?;
-                let mut pair = left; pair.extend(right);
-                if !same_extended_frame(left_premise, &judgment)
-                    || !same_extended_frame(right_premise, &judgment) || middle != middle2
-                    || judgment.conclusion != encode_node(3, &pair)? { return None; }
-            }
-            14 => {
-                let equality = prior(take_u32(body, &mut at)?)?;
-                let property = prior(take_u32(body, &mut at)?)?;
-                let template_len = scan_extended_formula_len(body.get(at..)?, judgment.depth.checked_add(1)?, 1)?;
-                let template = body[at..at + template_len].to_vec(); at += template_len;
-                let mut template_objects = HashSet::new();
-                scan_extended_formula(&template, judgment.depth.checked_add(1)?, 1, &mut template_objects)?;
-                let (left, right) = extended_binary_formula(&equality.conclusion, 3)?;
-                if !template_objects.is_subset(&declared_objects)
-                    || !same_extended_frame(equality, &judgment) || !same_extended_frame(property, &judgment)
-                    || property.conclusion != substitute_extended_formula(&template, &left, 0)?
-                    || judgment.conclusion != substitute_extended_formula(&template, &right, 0)? { return None; }
-            }
+            1..=14 => validate_primitive_rule(rule, body, &mut at, &judgment, &steps, &declared_objects)?,
             24 => {
                 if judgment.depth != 0 || !judgment.context.is_empty() {
                     return None;

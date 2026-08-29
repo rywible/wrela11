@@ -291,6 +291,10 @@ for name, (control, _) in rule_mutations.items():
 
 negative = {name: mutant for name, (_, mutant) in rule_mutations.items()}
 negative.update({
+    "primitive-rule-trailing-argument": proof(CLOSED_EQ, [
+        step(11, 1, [], equal(var(0), var(0)), var(0) + b"\x00"),
+        step(9, 0, [], CLOSED_EQ, u32(0)),
+    ]),
     "exchange-extreme-index": with_golden([
         step(1, 0, [CLOSED_EQ, CLOSED_MEM], CLOSED_EQ, u32(0)),
         step(4, 0, [CLOSED_MEM, CLOSED_EQ], CLOSED_EQ, u32(0) + u32(0xffffffff)),

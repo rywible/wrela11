@@ -221,6 +221,9 @@ empty_id = object_id(empty_object)
 object_claim_formula = eq(obj(empty_id), obj(empty_id))
 object_claim = claim(object_claim_formula, [ref(2, empty_id)])
 object_proof = proof(object_claim, [step(11, object_claim_formula, obj(empty_id))])
+object_claim_id = claim_id(object_claim)
+reused_object_claim = claim(object_claim_formula, [ref(1, object_claim_id), ref(2, empty_id)])
+reused_object_proof = proof(reused_object_claim, [step(24, object_claim_formula, object_claim_id)])
 non_reflexive_formula = imp(object_claim_formula, object_claim_formula)
 non_reflexive_claim = claim(non_reflexive_formula, [ref(2, empty_id)])
 non_reflexive_proof = proof(non_reflexive_claim, [
@@ -390,10 +393,18 @@ FIXED_ACCEPT_RESULTS = {
     "corpus-universal-elimination-capture-avoidance": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=a5cb45930f8725008b0bd3d68604543e0be874ad72b8d4cbfb0d817878cd447d",
     "corpus-equality-substitution-capture-avoidance": "ACCEPT claim=2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa proof=5976fa08e3da2552f6a7ca6921dd77e3ee0b78028f0c622609e4d4260652ab74",
     "corpus-rule-24-reuse-control": "ACCEPT claim=90411cacd11db377f4632b0fdec5e999c0eff966e67a127ec7541eddecfd2be3 proof=bc7b3426ca80e260fe777d187e85a23859675ba76bd504e2e4cf5e672ecffc14",
+    "corpus-rule-24-derived-object-claim": "ACCEPT claim=165259132f1142c88b52a7c6e916e214263393669d4538addbdf982a4f2246f3 proof=5e82db82a2ae480161bf1cc09d69741336cfe9154cc20028a738c3bc7dad5ffb",
 }
 
 def certified_object_corpus(candidate):
     return corpus([(unique_id, unique_claim, unique_evidence), (empty_id, empty_object, None)], [(empty_id, unique_id)], [], candidate)
+
+def certified_object_claim_corpus(candidate, object_claim_content=object_claim, object_claim_evidence=object_proof):
+    return corpus([
+        (unique_id, unique_claim, unique_evidence),
+        (empty_id, empty_object, None),
+        (object_claim_id, object_claim_content, object_claim_evidence),
+    ], [(empty_id, unique_id)], [], candidate)
 
 
 positive = {
@@ -414,6 +425,7 @@ base_wrong_formula = all_(member(var(0), var(0)))
 positive["corpus-rule-24-reuse-control"] = corpus(
     [(base_id, base_claim, base_evidence)], [], [],
     proof(dependent_claim, [step(24, base_formula, base_id), step(24, base_formula, base_id)]))
+positive["corpus-rule-24-derived-object-claim"] = certified_object_claim_corpus(reused_object_proof)
 positive["corpus-universal-introduction-lifts-extended-context"] = certified_object_corpus(with_object_tail([
     step(1, eq(var(1), object_term), u32(0), depth=2, context=[eq(var(1), object_term)]),
     step(9, all_(eq(var(1), object_term)), u32(0), depth=1, context=[eq(var(0), object_term)]),
@@ -470,6 +482,28 @@ for rule, candidate in corpus_rule_mutants.items():
 negative["corpus-rule-24-mutation"] = corpus(
     [(base_id, base_claim, base_evidence)], [], [],
     proof(dependent_claim, [step(24, base_wrong_formula, base_id), step(24, base_formula, base_id)]))
+negative["corpus-rule-24-derived-object-undeclared-object"] = certified_object_claim_corpus(
+    proof(claim(object_claim_formula, [ref(1, object_claim_id)]), [step(24, object_claim_formula, object_claim_id)]))
+negative["corpus-rule-24-derived-object-missing-object-dependency"] = corpus([
+    (unique_id, unique_claim, unique_evidence),
+    (empty_id, empty_object, None),
+    (object_claim_id, claim(object_claim_formula), object_proof),
+], [(empty_id, unique_id)], [], reused_object_proof)
+negative["corpus-rule-24-derived-object-unavailable-object"] = corpus([
+    (object_claim_id, object_claim, object_proof),
+], [], [], reused_object_proof)
+negative["corpus-rule-24-derived-object-wrong-kind"] = certified_object_claim_corpus(
+    proof(claim(object_claim_formula, [ref(1, empty_id), ref(1, object_claim_id)]),
+          [step(24, object_claim_formula, object_claim_id)]))
+negative["corpus-rule-24-derived-object-changed-conclusion"] = certified_object_claim_corpus(
+    proof(reused_object_claim, [
+        step(24, imp(object_claim_formula, object_claim_formula), object_claim_id),
+        step(24, object_claim_formula, object_claim_id),
+    ]))
+negative["corpus-rule-24-derived-object-changed-reused-formula"] = certified_object_claim_corpus(
+    reused_object_proof,
+    claim(imp(object_claim_formula, object_claim_formula), [ref(2, empty_id)]),
+    object_claim_evidence=object_proof)
 
 undeclared_id = bytes.fromhex("ef" * 32)
 undeclared_term = obj(undeclared_id)

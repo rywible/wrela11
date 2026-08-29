@@ -410,110 +410,6 @@ func scanJudgment(data []byte) (int, bool) {
 	return offset + used, true
 }
 
-func sameContext(a, b []*formula) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !sameFormula(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func sameFrame(a, b *judgment) bool {
-	return a.depth == b.depth && sameContext(a.assumptions, b.assumptions)
-}
-
-func liftTerm(index, amount, cutoff uint32) (uint32, bool) {
-	if index < cutoff {
-		return index, true
-	}
-	if index > ^uint32(0)-amount {
-		return 0, false
-	}
-	return index + amount, true
-}
-
-func liftFormula(f *formula, amount, cutoff uint32) (*formula, bool) {
-	switch f.kind {
-	case membershipFormula, equalityFormula:
-		a, ok := liftTerm(f.leftTerm, amount, cutoff)
-		if !ok {
-			return nil, false
-		}
-		b, ok := liftTerm(f.rightTerm, amount, cutoff)
-		if !ok {
-			return nil, false
-		}
-		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
-	case falsityFormula:
-		return &formula{kind: falsityFormula}, true
-	case implicationFormula:
-		a, ok := liftFormula(f.left, amount, cutoff)
-		if !ok {
-			return nil, false
-		}
-		b, ok := liftFormula(f.right, amount, cutoff)
-		if !ok {
-			return nil, false
-		}
-		return &formula{kind: implicationFormula, left: a, right: b}, true
-	case universalFormula:
-		if cutoff == ^uint32(0) {
-			return nil, false
-		}
-		body, ok := liftFormula(f.left, amount, cutoff+1)
-		return &formula{kind: universalFormula, left: body}, ok
-	}
-	return nil, false
-}
-
-func substituteTerm(index, replacement, binders uint32) (uint32, bool) {
-	if index == binders {
-		return liftTerm(replacement, binders, 0)
-	}
-	if index > binders {
-		return index - 1, true
-	}
-	return index, true
-}
-
-func substituteFormula(f *formula, replacement, binders uint32) (*formula, bool) {
-	switch f.kind {
-	case membershipFormula, equalityFormula:
-		a, ok := substituteTerm(f.leftTerm, replacement, binders)
-		if !ok {
-			return nil, false
-		}
-		b, ok := substituteTerm(f.rightTerm, replacement, binders)
-		if !ok {
-			return nil, false
-		}
-		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
-	case falsityFormula:
-		return &formula{kind: falsityFormula}, true
-	case implicationFormula:
-		a, ok := substituteFormula(f.left, replacement, binders)
-		if !ok {
-			return nil, false
-		}
-		b, ok := substituteFormula(f.right, replacement, binders)
-		if !ok {
-			return nil, false
-		}
-		return &formula{kind: implicationFormula, left: a, right: b}, true
-	case universalFormula:
-		if binders == ^uint32(0) {
-			return nil, false
-		}
-		body, ok := substituteFormula(f.left, replacement, binders+1)
-		return &formula{kind: universalFormula, left: body}, ok
-	}
-	return nil, false
-}
-
 func checkProof(data []byte) ([]byte, bool) {
 	if len(data) < 11 || len(data) > 1<<20 || !bytes.Equal(data[:7], []byte{'W', 'R', 'P', 'F', 0, 1, 1}) {
 		return nil, false
@@ -537,8 +433,9 @@ func checkProof(data []byte) ([]byte, bool) {
 	}
 	rest := payload[claimN+4:]
 	steps := make([]*judgment, 0, count)
+	extendedSteps := make([]*extendedJudgment, 0, count)
 	tapeJudgmentBytes := 0
-	for i := uint32(0); i < count; i++ {
+	for remaining := count; remaining > 0; remaining-- {
 		rule, body, used, found := node(rest)
 		if !found {
 			return nil, false
@@ -556,185 +453,15 @@ func checkProof(data []byte) ([]byte, bool) {
 		if !found || offset != judgmentBytes {
 			return nil, false
 		}
-		readPrior := func() (*judgment, bool) {
-			p, ok := readU32(body, &offset)
-			if !ok || p >= i {
-				return nil, false
-			}
-			return steps[p], true
+		extended := &extendedJudgment{depth: j.depth, conclusion: encodeFormula(j.conclusion)}
+		for _, assumption := range j.assumptions {
+			extended.context = append(extended.context, encodeFormula(assumption))
 		}
 		switch rule {
-		case 1:
-			at, ok := readU32(body, &offset)
-			if !ok || offset != len(body) || at >= uint32(len(j.assumptions)) || !sameFormula(j.assumptions[at], j.conclusion) {
-				return nil, false
-			}
-		case 2:
-			p, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			at, ok := readU32(body, &offset)
-			if !ok || at > uint32(len(p.assumptions)) {
-				return nil, false
-			}
-			inserted, n, ok := parseFormula(body[offset:], j.depth, 1)
-			if !ok {
-				return nil, false
-			}
-			offset += n
-			expected := append([]*formula{}, p.assumptions[:at]...)
-			expected = append(expected, inserted)
-			expected = append(expected, p.assumptions[at:]...)
-			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(expected, j.assumptions) {
-				return nil, false
-			}
-		case 3:
-			p, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			at, ok := readU32(body, &offset)
-			if !ok || at >= uint32(len(j.assumptions)) {
-				return nil, false
-			}
-			expected := append([]*formula{}, j.assumptions[:at+1]...)
-			expected = append(expected, j.assumptions[at])
-			expected = append(expected, j.assumptions[at+1:]...)
-			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(p.assumptions, expected) {
-				return nil, false
-			}
-		case 4:
-			p, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			at, ok := readU32(body, &offset)
-			if !ok || at >= uint32(len(p.assumptions)) || uint64(at)+1 >= uint64(len(p.assumptions)) {
-				return nil, false
-			}
-			expected := append([]*formula{}, p.assumptions...)
-			expected[at], expected[at+1] = expected[at+1], expected[at]
-			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(expected, j.assumptions) {
-				return nil, false
-			}
-		case 5:
-			p, ok := readPrior()
-			if !ok || offset != len(body) || !sameFrame(p, j) || p.conclusion.kind != falsityFormula {
-				return nil, false
-			}
-		case 6:
-			p, ok := readPrior()
-			if !ok || j.conclusion.kind != implicationFormula {
-				return nil, false
-			}
-			expected := append([]*formula{}, j.assumptions...)
-			expected = append(expected, j.conclusion.left)
-			if offset != len(body) || p.depth != j.depth || !sameContext(p.assumptions, expected) || !sameFormula(p.conclusion, j.conclusion.right) {
-				return nil, false
-			}
-		case 7:
-			major, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			minor, ok := readPrior()
-			if !ok || major.conclusion.kind != implicationFormula {
-				return nil, false
-			}
-			if offset != len(body) || !sameFrame(major, j) || !sameFrame(minor, j) || !sameFormula(minor.conclusion, major.conclusion.left) || !sameFormula(j.conclusion, major.conclusion.right) {
-				return nil, false
-			}
-		case 8:
-			p, ok := readPrior()
-			if !ok || p.conclusion.kind != implicationFormula || p.conclusion.right.kind != falsityFormula || p.conclusion.left.kind != implicationFormula || p.conclusion.left.right.kind != falsityFormula {
-				return nil, false
-			}
-			if offset != len(body) || !sameFrame(p, j) || !sameFormula(p.conclusion.left.left, j.conclusion) {
-				return nil, false
-			}
-		case 9:
-			p, ok := readPrior()
-			if !ok || j.conclusion.kind != universalFormula || j.depth == ^uint32(0) {
-				return nil, false
-			}
-			expected := make([]*formula, 0, len(j.assumptions))
-			for _, f := range j.assumptions {
-				lifted, ok := liftFormula(f, 1, 0)
-				if !ok {
-					return nil, false
-				}
-				expected = append(expected, lifted)
-			}
-			if offset != len(body) || p.depth != j.depth+1 || !sameContext(p.assumptions, expected) || !sameFormula(p.conclusion, j.conclusion.left) {
-				return nil, false
-			}
-		case 10:
-			p, ok := readPrior()
-			if !ok || p.conclusion.kind != universalFormula {
-				return nil, false
-			}
-			term, n, ok := parseTerm(body[offset:], j.depth)
-			if !ok {
-				return nil, false
-			}
-			offset += n
-			expected, ok := substituteFormula(p.conclusion.left, term, 0)
-			if !ok || offset != len(body) || !sameFrame(p, j) || !sameFormula(expected, j.conclusion) {
-				return nil, false
-			}
-		case 11:
-			term, n, ok := parseTerm(body[offset:], j.depth)
-			if !ok {
-				return nil, false
-			}
-			offset += n
-			if offset != len(body) || j.conclusion.kind != equalityFormula || j.conclusion.leftTerm != term || j.conclusion.rightTerm != term {
-				return nil, false
-			}
-		case 12:
-			p, ok := readPrior()
-			if !ok || p.conclusion.kind != equalityFormula || j.conclusion.kind != equalityFormula {
-				return nil, false
-			}
-			if offset != len(body) || !sameFrame(p, j) || j.conclusion.leftTerm != p.conclusion.rightTerm || j.conclusion.rightTerm != p.conclusion.leftTerm {
-				return nil, false
-			}
-		case 13:
-			a, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			b, ok := readPrior()
-			if !ok || a.conclusion.kind != equalityFormula || b.conclusion.kind != equalityFormula || j.conclusion.kind != equalityFormula {
-				return nil, false
-			}
-			if offset != len(body) || !sameFrame(a, j) || !sameFrame(b, j) || a.conclusion.rightTerm != b.conclusion.leftTerm || j.conclusion.leftTerm != a.conclusion.leftTerm || j.conclusion.rightTerm != b.conclusion.rightTerm {
-				return nil, false
-			}
-		case 14:
-			eq, ok := readPrior()
-			if !ok {
-				return nil, false
-			}
-			property, ok := readPrior()
-			if !ok || eq.conclusion.kind != equalityFormula || j.depth == ^uint32(0) {
-				return nil, false
-			}
-			template, n, ok := parseFormula(body[offset:], j.depth+1, 1)
-			if !ok {
-				return nil, false
-			}
-			offset += n
-			left, ok := substituteFormula(template, eq.conclusion.leftTerm, 0)
-			if !ok {
-				return nil, false
-			}
-			right, ok := substituteFormula(template, eq.conclusion.rightTerm, 0)
-			if !ok {
-				return nil, false
-			}
-			if offset != len(body) || !sameFrame(eq, j) || !sameFrame(property, j) || !sameFormula(property.conclusion, left) || !sameFormula(j.conclusion, right) {
+		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14:
+			var valid bool
+			offset, valid = validatePrimitiveRule(rule, body, offset, extended, extendedSteps, map[[32]byte]bool{})
+			if !valid {
 				return nil, false
 			}
 		case 15, 16, 17, 18, 19, 20, 21:
@@ -771,6 +498,10 @@ func checkProof(data []byte) ([]byte, bool) {
 		default:
 			return nil, false
 		}
+		if offset != len(body) {
+			return nil, false
+		}
+		extendedSteps = append(extendedSteps, extended)
 		steps = append(steps, j)
 	}
 	last := steps[len(steps)-1]
@@ -1269,6 +1000,339 @@ func parseExtendedJudgment(data []byte) (*extendedJudgment, int, bool) {
 	return &extendedJudgment{depth, context, conclusion}, offset, true
 }
 
+func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, steps []*extendedJudgment, declaredObjects map[[32]byte]bool) (int, bool) {
+	prior := func(index uint32) (*extendedJudgment, bool) {
+		if uint64(index) >= uint64(len(steps)) {
+			return nil, false
+		}
+		return steps[index], true
+	}
+	switch rule {
+	case 1:
+		index, ok := readU32(body, &at)
+		if !ok || index >= uint32(len(j.context)) || !bytes.Equal(j.context[index], j.conclusion) {
+			return 0, false
+		}
+	case 2:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		insertion, ok := readU32(body, &at)
+		if !ok || insertion > uint32(len(premise.context)) {
+			return 0, false
+		}
+		size, ok := scanExtendedFormulaLen(body[at:], j.depth, 1)
+		if !ok {
+			return 0, false
+		}
+		inserted := cloneBytes(body[at : at+size])
+		at += size
+		insertedObjects := map[[32]byte]bool{}
+		scanned, ok := scanExtendedFormula(inserted, j.depth, 1, insertedObjects)
+		if !ok || scanned != len(inserted) {
+			return 0, false
+		}
+		for id := range insertedObjects {
+			if !declaredObjects[id] {
+				return 0, false
+			}
+		}
+		expected := make([][]byte, 0, len(premise.context)+1)
+		expected = append(expected, premise.context[:insertion]...)
+		expected = append(expected, inserted)
+		expected = append(expected, premise.context[insertion:]...)
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
+			return 0, false
+		}
+		for i := range expected {
+			if !bytes.Equal(expected[i], j.context[i]) {
+				return 0, false
+			}
+		}
+	case 3:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		index, ok := readU32(body, &at)
+		if !ok || index >= uint32(len(j.context)) {
+			return 0, false
+		}
+		expected := make([][]byte, 0, len(j.context)+1)
+		expected = append(expected, j.context[:index+1]...)
+		expected = append(expected, j.context[index])
+		expected = append(expected, j.context[index+1:]...)
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(premise.context) {
+			return 0, false
+		}
+		for i := range expected {
+			if !bytes.Equal(expected[i], premise.context[i]) {
+				return 0, false
+			}
+		}
+	case 4:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		index, ok := readU32(body, &at)
+		if !ok || uint64(index)+1 >= uint64(len(premise.context)) {
+			return 0, false
+		}
+		expected := append([][]byte{}, premise.context...)
+		expected[index], expected[index+1] = expected[index+1], expected[index]
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
+			return 0, false
+		}
+		for i := range expected {
+			if !bytes.Equal(expected[i], j.context[i]) {
+				return 0, false
+			}
+		}
+	case 5:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(premise.conclusion, encodeNode(4, nil)) {
+			return 0, false
+		}
+	case 6:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		antecedent, consequent, ok := extendedBinaryFormula(j.conclusion, 5)
+		if !ok {
+			return 0, false
+		}
+		if premise.depth != j.depth || len(premise.context) != len(j.context)+1 || !bytes.Equal(premise.conclusion, consequent) {
+			return 0, false
+		}
+		for i := range j.context {
+			if !bytes.Equal(premise.context[i], j.context[i]) {
+				return 0, false
+			}
+		}
+		if !bytes.Equal(premise.context[len(j.context)], antecedent) {
+			return 0, false
+		}
+	case 7:
+		majorIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		minorIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		major, ok := prior(majorIndex)
+		if !ok {
+			return 0, false
+		}
+		minor, ok := prior(minorIndex)
+		if !ok {
+			return 0, false
+		}
+		antecedent, consequent, ok := extendedBinaryFormula(major.conclusion, 5)
+		if !ok || !sameExtendedFrame(major, j) || !sameExtendedFrame(minor, j) || !bytes.Equal(minor.conclusion, antecedent) || !bytes.Equal(j.conclusion, consequent) {
+			return 0, false
+		}
+	case 8:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		inner, outerFalse, ok := extendedBinaryFormula(premise.conclusion, 5)
+		if !ok {
+			return 0, false
+		}
+		candidate, innerFalse, ok := extendedBinaryFormula(inner, 5)
+		if !ok {
+			return 0, false
+		}
+		falsity := encodeNode(4, nil)
+		if !sameExtendedFrame(premise, j) || !bytes.Equal(outerFalse, falsity) || !bytes.Equal(innerFalse, falsity) || !bytes.Equal(candidate, j.conclusion) {
+			return 0, false
+		}
+	case 9:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok || j.depth == ^uint32(0) {
+			return 0, false
+		}
+		forallBody, ok := extendedForallBody(j.conclusion)
+		if !ok {
+			return 0, false
+		}
+		if premise.depth != j.depth+1 || len(premise.context) != len(j.context) || !bytes.Equal(premise.conclusion, forallBody) {
+			return 0, false
+		}
+		for i, formula := range j.context {
+			lifted, ok := liftExtendedFormula(formula, 1, 0)
+			if !ok || !bytes.Equal(lifted, premise.context[i]) {
+				return 0, false
+			}
+		}
+	case 10:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		termObjects := map[[32]byte]bool{}
+		size, ok := scanExtendedTerm(body[at:], j.depth, termObjects)
+		if !ok {
+			return 0, false
+		}
+		term := body[at : at+size]
+		at += size
+		for id := range termObjects {
+			if !declaredObjects[id] {
+				return 0, false
+			}
+		}
+		template, ok := extendedForallBody(premise.conclusion)
+		if !ok {
+			return 0, false
+		}
+		result, ok := substituteExtendedFormula(template, term, 0)
+		if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(result, j.conclusion) {
+			return 0, false
+		}
+	case 11:
+		termObjects := map[[32]byte]bool{}
+		size, ok := scanExtendedTerm(body[at:], j.depth, termObjects)
+		if !ok {
+			return 0, false
+		}
+		term := body[at : at+size]
+		at += size
+		if !bytes.Equal(j.conclusion, encodeNode(3, append(append([]byte{}, term...), term...))) {
+			return 0, false
+		}
+		for id := range termObjects {
+			if !declaredObjects[id] {
+				return 0, false
+			}
+		}
+	case 12:
+		premiseIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		premise, ok := prior(premiseIndex)
+		if !ok {
+			return 0, false
+		}
+		left, right, ok := extendedBinaryFormula(premise.conclusion, 3)
+		if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(j.conclusion, encodeNode(3, append(right, left...))) {
+			return 0, false
+		}
+	case 13:
+		leftIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		rightIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		leftPremise, ok := prior(leftIndex)
+		if !ok {
+			return 0, false
+		}
+		rightPremise, ok := prior(rightIndex)
+		if !ok {
+			return 0, false
+		}
+		left, middle, ok := extendedBinaryFormula(leftPremise.conclusion, 3)
+		if !ok {
+			return 0, false
+		}
+		middle2, right, ok := extendedBinaryFormula(rightPremise.conclusion, 3)
+		if !ok || !sameExtendedFrame(leftPremise, j) || !sameExtendedFrame(rightPremise, j) || !bytes.Equal(middle, middle2) || !bytes.Equal(j.conclusion, encodeNode(3, append(left, right...))) {
+			return 0, false
+		}
+	case 14:
+		equalityIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		propertyIndex, ok := readU32(body, &at)
+		if !ok {
+			return 0, false
+		}
+		equality, ok := prior(equalityIndex)
+		if !ok {
+			return 0, false
+		}
+		property, ok := prior(propertyIndex)
+		if !ok || j.depth == ^uint32(0) {
+			return 0, false
+		}
+		templateSize, ok := scanExtendedFormulaLen(body[at:], j.depth+1, 1)
+		if !ok {
+			return 0, false
+		}
+		template := body[at : at+templateSize]
+		at += templateSize
+		templateObjects := map[[32]byte]bool{}
+		scanned, ok := scanExtendedFormula(template, j.depth+1, 1, templateObjects)
+		if !ok || scanned != len(template) {
+			return 0, false
+		}
+		for id := range templateObjects {
+			if !declaredObjects[id] {
+				return 0, false
+			}
+		}
+		left, right, ok := extendedBinaryFormula(equality.conclusion, 3)
+		if !ok {
+			return 0, false
+		}
+		before, ok := substituteExtendedFormula(template, left, 0)
+		if !ok {
+			return 0, false
+		}
+		after, ok := substituteExtendedFormula(template, right, 0)
+		if !ok || !sameExtendedFrame(equality, j) || !sameExtendedFrame(property, j) || !bytes.Equal(property.conclusion, before) || !bytes.Equal(j.conclusion, after) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return at, true
+}
+
 func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]int, accepted map[[32]byte]bool) ([]byte, bool) {
 	tag, p, used, ok := node(proof)
 	if !ok || tag != 0x32 || used != len(proof) || len(p) == 0 || p[0] != 0x30 {
@@ -1329,330 +1393,11 @@ func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]
 				return nil, false
 			}
 		}
-		prior := func(index uint32) (*extendedJudgment, bool) {
-			if index >= n {
-				return nil, false
-			}
-			return steps[index], true
-		}
 		switch rule {
-		case 1:
-			index, ok := readU32(body, &at)
-			if !ok || index >= uint32(len(j.context)) || !bytes.Equal(j.context[index], j.conclusion) {
-				return nil, false
-			}
-		case 2:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			insertion, ok := readU32(body, &at)
-			if !ok || insertion > uint32(len(premise.context)) {
-				return nil, false
-			}
-			size, ok := scanExtendedFormulaLen(body[at:], j.depth, 1)
-			if !ok {
-				return nil, false
-			}
-			inserted := cloneBytes(body[at : at+size])
-			at += size
-			insertedObjects := map[[32]byte]bool{}
-			scanned, ok := scanExtendedFormula(inserted, j.depth, 1, insertedObjects)
-			if !ok || scanned != len(inserted) {
-				return nil, false
-			}
-			for id := range insertedObjects {
-				if !declaredObjects[id] {
-					return nil, false
-				}
-			}
-			expected := make([][]byte, 0, len(premise.context)+1)
-			expected = append(expected, premise.context[:insertion]...)
-			expected = append(expected, inserted)
-			expected = append(expected, premise.context[insertion:]...)
-			if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
-				return nil, false
-			}
-			for i := range expected {
-				if !bytes.Equal(expected[i], j.context[i]) {
-					return nil, false
-				}
-			}
-		case 3:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			index, ok := readU32(body, &at)
-			if !ok || index >= uint32(len(j.context)) {
-				return nil, false
-			}
-			expected := make([][]byte, 0, len(j.context)+1)
-			expected = append(expected, j.context[:index+1]...)
-			expected = append(expected, j.context[index])
-			expected = append(expected, j.context[index+1:]...)
-			if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(premise.context) {
-				return nil, false
-			}
-			for i := range expected {
-				if !bytes.Equal(expected[i], premise.context[i]) {
-					return nil, false
-				}
-			}
-		case 4:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			index, ok := readU32(body, &at)
-			if !ok || uint64(index)+1 >= uint64(len(premise.context)) {
-				return nil, false
-			}
-			expected := append([][]byte{}, premise.context...)
-			expected[index], expected[index+1] = expected[index+1], expected[index]
-			if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
-				return nil, false
-			}
-			for i := range expected {
-				if !bytes.Equal(expected[i], j.context[i]) {
-					return nil, false
-				}
-			}
-		case 5:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(premise.conclusion, encodeNode(4, nil)) {
-				return nil, false
-			}
-		case 6:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			antecedent, consequent, ok := extendedBinaryFormula(j.conclusion, 5)
-			if !ok {
-				return nil, false
-			}
-			if premise.depth != j.depth || len(premise.context) != len(j.context)+1 || !bytes.Equal(premise.conclusion, consequent) {
-				return nil, false
-			}
-			for i := range j.context {
-				if !bytes.Equal(premise.context[i], j.context[i]) {
-					return nil, false
-				}
-			}
-			if !bytes.Equal(premise.context[len(j.context)], antecedent) {
-				return nil, false
-			}
-		case 7:
-			majorIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			minorIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			major, ok := prior(majorIndex)
-			if !ok {
-				return nil, false
-			}
-			minor, ok := prior(minorIndex)
-			if !ok {
-				return nil, false
-			}
-			antecedent, consequent, ok := extendedBinaryFormula(major.conclusion, 5)
-			if !ok || !sameExtendedFrame(major, j) || !sameExtendedFrame(minor, j) || !bytes.Equal(minor.conclusion, antecedent) || !bytes.Equal(j.conclusion, consequent) {
-				return nil, false
-			}
-		case 8:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			inner, outerFalse, ok := extendedBinaryFormula(premise.conclusion, 5)
-			if !ok {
-				return nil, false
-			}
-			candidate, innerFalse, ok := extendedBinaryFormula(inner, 5)
-			if !ok {
-				return nil, false
-			}
-			falsity := encodeNode(4, nil)
-			if !sameExtendedFrame(premise, j) || !bytes.Equal(outerFalse, falsity) || !bytes.Equal(innerFalse, falsity) || !bytes.Equal(candidate, j.conclusion) {
-				return nil, false
-			}
-		case 9:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok || j.depth == ^uint32(0) {
-				return nil, false
-			}
-			forallBody, ok := extendedForallBody(j.conclusion)
-			if !ok {
-				return nil, false
-			}
-			if premise.depth != j.depth+1 || len(premise.context) != len(j.context) || !bytes.Equal(premise.conclusion, forallBody) {
-				return nil, false
-			}
-			for i, formula := range j.context {
-				lifted, ok := liftExtendedFormula(formula, 1, 0)
-				if !ok || !bytes.Equal(lifted, premise.context[i]) {
-					return nil, false
-				}
-			}
-		case 10:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			termObjects := map[[32]byte]bool{}
-			size, ok := scanExtendedTerm(body[at:], j.depth, termObjects)
-			if !ok {
-				return nil, false
-			}
-			term := body[at : at+size]
-			at += size
-			for id := range termObjects {
-				if !declaredObjects[id] {
-					return nil, false
-				}
-			}
-			template, ok := extendedForallBody(premise.conclusion)
-			if !ok {
-				return nil, false
-			}
-			result, ok := substituteExtendedFormula(template, term, 0)
-			if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(result, j.conclusion) {
-				return nil, false
-			}
-		case 11:
-			termObjects := map[[32]byte]bool{}
-			size, ok := scanExtendedTerm(body[at:], j.depth, termObjects)
-			if !ok {
-				return nil, false
-			}
-			term := body[at : at+size]
-			at += size
-			if !bytes.Equal(j.conclusion, encodeNode(3, append(append([]byte{}, term...), term...))) {
-				return nil, false
-			}
-			for id := range termObjects {
-				if !declaredObjects[id] {
-					return nil, false
-				}
-			}
-		case 12:
-			premiseIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			premise, ok := prior(premiseIndex)
-			if !ok {
-				return nil, false
-			}
-			left, right, ok := extendedBinaryFormula(premise.conclusion, 3)
-			if !ok || !sameExtendedFrame(premise, j) || !bytes.Equal(j.conclusion, encodeNode(3, append(right, left...))) {
-				return nil, false
-			}
-		case 13:
-			leftIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			rightIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			leftPremise, ok := prior(leftIndex)
-			if !ok {
-				return nil, false
-			}
-			rightPremise, ok := prior(rightIndex)
-			if !ok {
-				return nil, false
-			}
-			left, middle, ok := extendedBinaryFormula(leftPremise.conclusion, 3)
-			if !ok {
-				return nil, false
-			}
-			middle2, right, ok := extendedBinaryFormula(rightPremise.conclusion, 3)
-			if !ok || !sameExtendedFrame(leftPremise, j) || !sameExtendedFrame(rightPremise, j) || !bytes.Equal(middle, middle2) || !bytes.Equal(j.conclusion, encodeNode(3, append(left, right...))) {
-				return nil, false
-			}
-		case 14:
-			equalityIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			propertyIndex, ok := readU32(body, &at)
-			if !ok {
-				return nil, false
-			}
-			equality, ok := prior(equalityIndex)
-			if !ok {
-				return nil, false
-			}
-			property, ok := prior(propertyIndex)
-			if !ok || j.depth == ^uint32(0) {
-				return nil, false
-			}
-			templateSize, ok := scanExtendedFormulaLen(body[at:], j.depth+1, 1)
-			if !ok {
-				return nil, false
-			}
-			template := body[at : at+templateSize]
-			at += templateSize
-			templateObjects := map[[32]byte]bool{}
-			scanned, ok := scanExtendedFormula(template, j.depth+1, 1, templateObjects)
-			if !ok || scanned != len(template) {
-				return nil, false
-			}
-			for id := range templateObjects {
-				if !declaredObjects[id] {
-					return nil, false
-				}
-			}
-			left, right, ok := extendedBinaryFormula(equality.conclusion, 3)
-			if !ok {
-				return nil, false
-			}
-			before, ok := substituteExtendedFormula(template, left, 0)
-			if !ok {
-				return nil, false
-			}
-			after, ok := substituteExtendedFormula(template, right, 0)
-			if !ok || !sameExtendedFrame(equality, j) || !sameExtendedFrame(property, j) || !bytes.Equal(property.conclusion, before) || !bytes.Equal(j.conclusion, after) {
+		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14:
+			var valid bool
+			at, valid = validatePrimitiveRule(rule, body, at, j, steps, declaredObjects)
+			if !valid {
 				return nil, false
 			}
 		case 24:

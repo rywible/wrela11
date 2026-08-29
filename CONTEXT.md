@@ -76,7 +76,7 @@ An optional association from a human-facing label to a Formal Object, Claim, or 
 _Avoid_: Definition, when referring only to assigning a name
 
 **Semantic Root**:
-The selected Formal Objects and pinned semantic bindings that determine the meaning of one formally specified language version. The Wrela project endorses particular Semantic Roots as Wrela releases.
+The immutable selection of Formal Objects and pinned semantic bindings that determines the meaning of one formally specified language version. Anyone may construct a Semantic Root, but the Wrela project endorses one only through a reviewed, versioned `wrela11` release declaration. Hosting or cataloging a Semantic Root does not endorse it.
 
 **Formal Corpus**:
 The Wrela-owned, language-neutral checked graph of Formal Objects, proved Claims, their Proofs, certified Realizations, and their dependencies. Names, conjectures, incomplete work, failed candidates, and search state are outside the Formal Corpus.

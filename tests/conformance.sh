@@ -5,10 +5,8 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$1
 rust_checker=${WRELA_RUST_CHECKER:-"$build_dir/wrela-check-rust"}
 go_checker=${WRELA_GO_CHECKER:-"$build_dir/wrela-check-go"}
-fixture="$build_dir/golden.proof"
-xxd -r -p "$repo/testdata/golden.hex" > "$fixture"
-
-expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=789e7db9105fe574cae59db77c226693668fc6784f4ceb89ab86e3f3c36ae978'
+vector_dir="$build_dir/f0-02-vectors"
+python3 "$repo/tests/generate-f0-02-vectors.py" "$vector_dir"
 
 assert_acceptance_agreement() {
   proof=$1
@@ -30,17 +28,6 @@ assert_acceptance_agreement() {
   fi
 }
 
-assert_acceptance_agreement "$fixture" "$expected" 'canonical Proof'
-
-printf '%s\n' 'conformance: canonical Proof accepted identically'
-
-alternate="$build_dir/alternate.proof"
-xxd -r -p "$repo/testdata/alternate-proof.hex" > "$alternate"
-alternate_expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=a3d89dc8c662e895a3a1a52fad4bbc8c7a4072aebdbece7fc77e3b0210356253'
-assert_acceptance_agreement "$alternate" "$alternate_expected" 'distinct Proof'
-
-printf '%s\n' 'conformance: distinct Proof retains Claim identity'
-
 assert_rejects() {
   checker=$1
   proof=$2
@@ -56,6 +43,32 @@ assert_rejects() {
     exit 1
   fi
 }
+
+golden="$build_dir/golden.proof"
+xxd -r -p "$repo/testdata/golden.hex" > "$golden"
+golden_expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=52178d03bbfc257c65ad3ecd942200d3bdc99d3adfb43bb4a3387f1850453282'
+assert_acceptance_agreement "$golden" "$golden_expected" 'canonical golden Proof'
+
+alternate="$build_dir/alternate.proof"
+xxd -r -p "$repo/testdata/alternate-proof.hex" > "$alternate"
+alternate_expected='ACCEPT claim=8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c proof=f2e0eab969b5b7465d54c4d353caef276fa3f4196ec178676f2f1152279368d5'
+assert_acceptance_agreement "$alternate" "$alternate_expected" 'distinct Proof of canonical Claim'
+
+printf '%s\n' 'conformance: canonical and distinct Proof identities agree'
+
+while IFS="	" read -r disposition label vector expected; do
+  case "$disposition" in
+    accept) assert_acceptance_agreement "$vector" "$expected" "$label" ;;
+    reject)
+      assert_rejects "$rust_checker" "$vector" "$label"
+      assert_rejects "$go_checker" "$vector" "$label"
+      ;;
+    *) printf 'unknown vector disposition: %s\n' "$disposition" >&2; exit 1 ;;
+  esac
+done < "$vector_dir/manifest.tsv"
+
+printf '%s\n' 'conformance: every primitive rule accepts and rejects identically'
+printf '%s\n' 'conformance: scoping, substitution, context, and resource vectors agree'
 
 for vector in truncated trailing malformed unknown-tag invalid-proof; do
   rejected="$build_dir/reject-$vector.proof"

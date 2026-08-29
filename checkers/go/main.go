@@ -10,6 +10,11 @@ import (
 )
 
 const maxProofBytes = 1 << 20
+const maxFormulaDepth = 64
+const maxContextSize = 256
+const maxTapeLength = 65536
+const maxIntermediateBytes = 16 << 20
+const maxJudgmentBytes = 65536
 
 func reject() {
 	fmt.Println("REJECT")
@@ -27,39 +32,232 @@ func node(data []byte) (byte, []byte, int, bool) {
 	return data[0], data[5:n], int(n), true
 }
 
-func term(data []byte, depth uint32) bool {
-	tag, payload, used, ok := node(data)
-	return ok && used == len(data) && tag == 1 && len(payload) == 4 && binary.BigEndian.Uint32(payload) < depth
+type formula struct {
+	kind      byte
+	leftTerm  uint32
+	rightTerm uint32
+	left      *formula
+	right     *formula
 }
 
-func formula(data []byte, depth uint32, nesting int) bool {
-	if nesting > 64 {
-		return false
+func parseTerm(data []byte, scope uint32) (uint32, int, bool) {
+	tag, payload, used, ok := node(data)
+	if !ok || tag != 1 || len(payload) != 4 {
+		return 0, 0, false
+	}
+	index := binary.BigEndian.Uint32(payload)
+	return index, used, index < scope
+}
+
+func parseFormula(data []byte, scope uint32, level int) (*formula, int, bool) {
+	if level > maxFormulaDepth {
+		return nil, 0, false
 	}
 	tag, payload, used, ok := node(data)
-	if !ok || used != len(data) {
-		return false
+	if !ok {
+		return nil, 0, false
 	}
 	switch tag {
 	case 2, 3:
-		_, _, leftN, leftOK := node(payload)
-		return leftOK && term(payload[:leftN], depth) && term(payload[leftN:], depth)
+		a, an, aok := parseTerm(payload, scope)
+		if !aok {
+			return nil, 0, false
+		}
+		b, bn, bok := parseTerm(payload[an:], scope)
+		if !bok || an+bn != len(payload) {
+			return nil, 0, false
+		}
+		return &formula{kind: tag, leftTerm: a, rightTerm: b}, used, true
 	case 4:
-		return len(payload) == 0
+		if len(payload) != 0 {
+			return nil, 0, false
+		}
+		return &formula{kind: 4}, used, true
 	case 5:
-		_, _, leftN, leftOK := node(payload)
-		return leftOK && formula(payload[:leftN], depth, nesting+1) && formula(payload[leftN:], depth, nesting+1)
+		a, an, aok := parseFormula(payload, scope, level+1)
+		if !aok {
+			return nil, 0, false
+		}
+		b, bn, bok := parseFormula(payload[an:], scope, level+1)
+		if !bok || an+bn != len(payload) {
+			return nil, 0, false
+		}
+		return &formula{kind: 5, left: a, right: b}, used, true
 	case 6:
-		return formula(payload, depth+1, nesting+1)
+		if scope == ^uint32(0) {
+			return nil, 0, false
+		}
+		body, n, found := parseFormula(payload, scope+1, level+1)
+		if !found || n != len(payload) {
+			return nil, 0, false
+		}
+		return &formula{kind: 6, left: body}, used, true
 	default:
-		return false
+		return nil, 0, false
 	}
 }
 
-type checkedStep struct {
-	judgment []byte
-	depth    uint32
-	rule     byte
+func sameFormula(a, b *formula) bool {
+	if a == nil || b == nil || a.kind != b.kind {
+		return a == b
+	}
+	switch a.kind {
+	case 2, 3:
+		return a.leftTerm == b.leftTerm && a.rightTerm == b.rightTerm
+	case 4:
+		return true
+	case 5:
+		return sameFormula(a.left, b.left) && sameFormula(a.right, b.right)
+	case 6:
+		return sameFormula(a.left, b.left)
+	}
+	return false
+}
+
+type judgment struct {
+	depth       uint32
+	assumptions []*formula
+	conclusion  *formula
+}
+
+func readU32(data []byte, offset *int) (uint32, bool) {
+	if *offset > len(data)-4 {
+		return 0, false
+	}
+	v := binary.BigEndian.Uint32(data[*offset : *offset+4])
+	*offset += 4
+	return v, true
+}
+
+func parseJudgment(data []byte) (*judgment, int, bool) {
+	offset := 0
+	depth, ok := readU32(data, &offset)
+	if !ok {
+		return nil, 0, false
+	}
+	count, ok := readU32(data, &offset)
+	if !ok || count > maxContextSize {
+		return nil, 0, false
+	}
+	context := make([]*formula, 0, count)
+	for n := uint32(0); n < count; n++ {
+		f, used, found := parseFormula(data[offset:], depth, 1)
+		if !found {
+			return nil, 0, false
+		}
+		offset += used
+		context = append(context, f)
+	}
+	conclusion, used, found := parseFormula(data[offset:], depth, 1)
+	if !found {
+		return nil, 0, false
+	}
+	offset += used
+	return &judgment{depth: depth, assumptions: context, conclusion: conclusion}, offset, true
+}
+
+func sameContext(a, b []*formula) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !sameFormula(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameFrame(a, b *judgment) bool {
+	return a.depth == b.depth && sameContext(a.assumptions, b.assumptions)
+}
+
+func liftTerm(index, amount, cutoff uint32) (uint32, bool) {
+	if index < cutoff {
+		return index, true
+	}
+	if index > ^uint32(0)-amount {
+		return 0, false
+	}
+	return index + amount, true
+}
+
+func liftFormula(f *formula, amount, cutoff uint32) (*formula, bool) {
+	switch f.kind {
+	case 2, 3:
+		a, ok := liftTerm(f.leftTerm, amount, cutoff)
+		if !ok {
+			return nil, false
+		}
+		b, ok := liftTerm(f.rightTerm, amount, cutoff)
+		if !ok {
+			return nil, false
+		}
+		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
+	case 4:
+		return &formula{kind: 4}, true
+	case 5:
+		a, ok := liftFormula(f.left, amount, cutoff)
+		if !ok {
+			return nil, false
+		}
+		b, ok := liftFormula(f.right, amount, cutoff)
+		if !ok {
+			return nil, false
+		}
+		return &formula{kind: 5, left: a, right: b}, true
+	case 6:
+		if cutoff == ^uint32(0) {
+			return nil, false
+		}
+		body, ok := liftFormula(f.left, amount, cutoff+1)
+		return &formula{kind: 6, left: body}, ok
+	}
+	return nil, false
+}
+
+func substituteTerm(index, replacement, binders uint32) (uint32, bool) {
+	if index == binders {
+		return liftTerm(replacement, binders, 0)
+	}
+	if index > binders {
+		return index - 1, true
+	}
+	return index, true
+}
+
+func substituteFormula(f *formula, replacement, binders uint32) (*formula, bool) {
+	switch f.kind {
+	case 2, 3:
+		a, ok := substituteTerm(f.leftTerm, replacement, binders)
+		if !ok {
+			return nil, false
+		}
+		b, ok := substituteTerm(f.rightTerm, replacement, binders)
+		if !ok {
+			return nil, false
+		}
+		return &formula{kind: f.kind, leftTerm: a, rightTerm: b}, true
+	case 4:
+		return &formula{kind: 4}, true
+	case 5:
+		a, ok := substituteFormula(f.left, replacement, binders)
+		if !ok {
+			return nil, false
+		}
+		b, ok := substituteFormula(f.right, replacement, binders)
+		if !ok {
+			return nil, false
+		}
+		return &formula{kind: 5, left: a, right: b}, true
+	case 6:
+		if binders == ^uint32(0) {
+			return nil, false
+		}
+		body, ok := substituteFormula(f.left, replacement, binders+1)
+		return &formula{kind: 6, left: body}, ok
+	}
+	return nil, false
 }
 
 func checkProof(data []byte) ([]byte, bool) {
@@ -71,49 +269,226 @@ func checkProof(data []byte) ([]byte, bool) {
 	}
 	payload := data[11:]
 	_, _, claimN, ok := node(payload)
-	if !ok || !formula(payload[:claimN], 0, 0) || len(payload) < claimN+4 {
+	if !ok || len(payload) < claimN+4 {
 		return nil, false
 	}
 	claim := payload[:claimN]
+	claimFormula, claimUsed, ok := parseFormula(claim, 0, 1)
+	if !ok || claimUsed != len(claim) {
+		return nil, false
+	}
 	count := binary.BigEndian.Uint32(payload[claimN : claimN+4])
-	if count == 0 || count > 65536 {
+	if count == 0 || count > maxTapeLength {
 		return nil, false
 	}
 	rest := payload[claimN+4:]
-	steps := make([]checkedStep, 0, count)
+	steps := make([]*judgment, 0, count)
+	intermediateBytes := 0
 	for i := uint32(0); i < count; i++ {
 		rule, body, used, found := node(rest)
 		if !found {
 			return nil, false
 		}
 		rest = rest[used:]
+		j, offset, found := parseJudgment(body)
+		if !found {
+			return nil, false
+		}
+		if offset > maxJudgmentBytes {
+			return nil, false
+		}
+		intermediateBytes += offset
+		if intermediateBytes > maxIntermediateBytes {
+			return nil, false
+		}
+		readPrior := func() (*judgment, bool) {
+			p, ok := readU32(body, &offset)
+			if !ok || p >= i {
+				return nil, false
+			}
+			return steps[p], true
+		}
 		switch rule {
 		case 1:
-			if len(body) < 4 || binary.BigEndian.Uint32(body[:4]) != 1 || !term(body[4:], 1) {
+			at, ok := readU32(body, &offset)
+			if !ok || offset != len(body) || at >= uint32(len(j.assumptions)) || !sameFormula(j.assumptions[at], j.conclusion) {
 				return nil, false
 			}
-			encodedJudgment := append([]byte{3, 0, 0, 0, byte(2 * len(body[4:]))}, body[4:]...)
-			encodedJudgment = append(encodedJudgment, body[4:]...)
-			steps = append(steps, checkedStep{encodedJudgment, 1, 1})
 		case 2:
-			if len(body) != 4 {
+			p, ok := readPrior()
+			if !ok {
 				return nil, false
 			}
-			p := binary.BigEndian.Uint32(body)
-			if p >= i || steps[p].rule != 1 || steps[p].depth != 1 {
+			at, ok := readU32(body, &offset)
+			if !ok || at > uint32(len(p.assumptions)) {
 				return nil, false
 			}
-			prior := steps[p].judgment
-			encodedJudgment := make([]byte, 5, 5+len(prior))
-			encodedJudgment[0] = 6
-			binary.BigEndian.PutUint32(encodedJudgment[1:], uint32(len(prior)))
-			encodedJudgment = append(encodedJudgment, prior...)
-			steps = append(steps, checkedStep{encodedJudgment, 0, 2})
+			inserted, n, ok := parseFormula(body[offset:], j.depth, 1)
+			if !ok {
+				return nil, false
+			}
+			offset += n
+			expected := append([]*formula{}, p.assumptions[:at]...)
+			expected = append(expected, inserted)
+			expected = append(expected, p.assumptions[at:]...)
+			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(expected, j.assumptions) {
+				return nil, false
+			}
+		case 3:
+			p, ok := readPrior()
+			if !ok {
+				return nil, false
+			}
+			at, ok := readU32(body, &offset)
+			if !ok || at >= uint32(len(j.assumptions)) {
+				return nil, false
+			}
+			expected := append([]*formula{}, j.assumptions[:at+1]...)
+			expected = append(expected, j.assumptions[at])
+			expected = append(expected, j.assumptions[at+1:]...)
+			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(p.assumptions, expected) {
+				return nil, false
+			}
+		case 4:
+			p, ok := readPrior()
+			if !ok {
+				return nil, false
+			}
+			at, ok := readU32(body, &offset)
+			if !ok || at+1 >= uint32(len(p.assumptions)) {
+				return nil, false
+			}
+			expected := append([]*formula{}, p.assumptions...)
+			expected[at], expected[at+1] = expected[at+1], expected[at]
+			if offset != len(body) || p.depth != j.depth || !sameFormula(p.conclusion, j.conclusion) || !sameContext(expected, j.assumptions) {
+				return nil, false
+			}
+		case 5:
+			p, ok := readPrior()
+			if !ok || offset != len(body) || !sameFrame(p, j) || p.conclusion.kind != 4 {
+				return nil, false
+			}
+		case 6:
+			p, ok := readPrior()
+			if !ok || j.conclusion.kind != 5 {
+				return nil, false
+			}
+			expected := append([]*formula{}, j.assumptions...)
+			expected = append(expected, j.conclusion.left)
+			if offset != len(body) || p.depth != j.depth || !sameContext(p.assumptions, expected) || !sameFormula(p.conclusion, j.conclusion.right) {
+				return nil, false
+			}
+		case 7:
+			major, ok := readPrior()
+			if !ok {
+				return nil, false
+			}
+			minor, ok := readPrior()
+			if !ok || major.conclusion.kind != 5 {
+				return nil, false
+			}
+			if offset != len(body) || !sameFrame(major, j) || !sameFrame(minor, j) || !sameFormula(minor.conclusion, major.conclusion.left) || !sameFormula(j.conclusion, major.conclusion.right) {
+				return nil, false
+			}
+		case 8:
+			p, ok := readPrior()
+			if !ok || p.conclusion.kind != 5 || p.conclusion.right.kind != 4 || p.conclusion.left.kind != 5 || p.conclusion.left.right.kind != 4 {
+				return nil, false
+			}
+			if offset != len(body) || !sameFrame(p, j) || !sameFormula(p.conclusion.left.left, j.conclusion) {
+				return nil, false
+			}
+		case 9:
+			p, ok := readPrior()
+			if !ok || j.conclusion.kind != 6 || j.depth == ^uint32(0) {
+				return nil, false
+			}
+			expected := make([]*formula, 0, len(j.assumptions))
+			for _, f := range j.assumptions {
+				lifted, ok := liftFormula(f, 1, 0)
+				if !ok {
+					return nil, false
+				}
+				expected = append(expected, lifted)
+			}
+			if offset != len(body) || p.depth != j.depth+1 || !sameContext(p.assumptions, expected) || !sameFormula(p.conclusion, j.conclusion.left) {
+				return nil, false
+			}
+		case 10:
+			p, ok := readPrior()
+			if !ok || p.conclusion.kind != 6 {
+				return nil, false
+			}
+			term, n, ok := parseTerm(body[offset:], j.depth)
+			if !ok {
+				return nil, false
+			}
+			offset += n
+			expected, ok := substituteFormula(p.conclusion.left, term, 0)
+			if !ok || offset != len(body) || !sameFrame(p, j) || !sameFormula(expected, j.conclusion) {
+				return nil, false
+			}
+		case 11:
+			term, n, ok := parseTerm(body[offset:], j.depth)
+			if !ok {
+				return nil, false
+			}
+			offset += n
+			if offset != len(body) || j.conclusion.kind != 3 || j.conclusion.leftTerm != term || j.conclusion.rightTerm != term {
+				return nil, false
+			}
+		case 12:
+			p, ok := readPrior()
+			if !ok || p.conclusion.kind != 3 || j.conclusion.kind != 3 {
+				return nil, false
+			}
+			if offset != len(body) || !sameFrame(p, j) || j.conclusion.leftTerm != p.conclusion.rightTerm || j.conclusion.rightTerm != p.conclusion.leftTerm {
+				return nil, false
+			}
+		case 13:
+			a, ok := readPrior()
+			if !ok {
+				return nil, false
+			}
+			b, ok := readPrior()
+			if !ok || a.conclusion.kind != 3 || b.conclusion.kind != 3 || j.conclusion.kind != 3 {
+				return nil, false
+			}
+			if offset != len(body) || !sameFrame(a, j) || !sameFrame(b, j) || a.conclusion.rightTerm != b.conclusion.leftTerm || j.conclusion.leftTerm != a.conclusion.leftTerm || j.conclusion.rightTerm != b.conclusion.rightTerm {
+				return nil, false
+			}
+		case 14:
+			eq, ok := readPrior()
+			if !ok {
+				return nil, false
+			}
+			property, ok := readPrior()
+			if !ok || eq.conclusion.kind != 3 || j.depth == ^uint32(0) {
+				return nil, false
+			}
+			template, n, ok := parseFormula(body[offset:], j.depth+1, 1)
+			if !ok {
+				return nil, false
+			}
+			offset += n
+			left, ok := substituteFormula(template, eq.conclusion.leftTerm, 0)
+			if !ok {
+				return nil, false
+			}
+			right, ok := substituteFormula(template, eq.conclusion.rightTerm, 0)
+			if !ok {
+				return nil, false
+			}
+			if offset != len(body) || !sameFrame(eq, j) || !sameFrame(property, j) || !sameFormula(property.conclusion, left) || !sameFormula(j.conclusion, right) {
+				return nil, false
+			}
 		default:
 			return nil, false
 		}
+		steps = append(steps, j)
 	}
-	if len(rest) != 0 || !bytes.Equal(steps[len(steps)-1].judgment, claim) {
+	last := steps[len(steps)-1]
+	if len(rest) != 0 || last.depth != 0 || len(last.assumptions) != 0 || !sameFormula(last.conclusion, claimFormula) {
 		return nil, false
 	}
 	return claim, true

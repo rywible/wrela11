@@ -135,12 +135,10 @@ if [ "${WRELA_SKIP_DIVERGENCE_REGRESSION:-0}" -ne 1 ]; then
     exit 1
   fi
   divergence=$(cat "$divergence_output")
-  case "$divergence" in
-    *'checker divergence'*'rust='*'go='*) ;;
-    *)
-      printf 'conformance hid checker disagreement: %s\n' "$divergence" >&2
-      exit 1
-      ;;
-  esac
+  if ! printf '%s\n' "$divergence" | grep -Eq \
+    '^checker divergence for .+: rust=\{status=[0-9]+ result=.*\} go=\{status=[0-9]+ result=.*\}$'; then
+    printf 'conformance hid checker disagreement: %s\n' "$divergence" >&2
+    exit 1
+  fi
   printf '%s\n' 'conformance: checker divergence names both results'
 fi

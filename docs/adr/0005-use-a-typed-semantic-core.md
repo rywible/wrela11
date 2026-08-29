@@ -1,0 +1,3 @@
+# Use a typed semantic Core above ZF
+
+Programmers write a typed relational language whose exact source bytes are represented as a Formal Object and related by ZF-defined parsing, lexical-resolution, elaboration, and denotation relations to Surface Syntax and then a canonical, name-free, target-neutral Semantic Core. Under a pinned Semantic Root, valid source has at most one Surface Syntax and at most one Semantic Core; ambiguous, ill-scoped, or unresolved source is Invalid, while untrusted tools may compute witnesses only when Proofs accepted by every Required Checker establish each link. Raw set-membership logic is not the surface language, and the Semantic Core is language meaning rather than a mechanistic compiler IR or a chain of Proofs.

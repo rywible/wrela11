@@ -1,0 +1,3 @@
+# Commit corpus history with an ordered SHA-256 Merkle log
+
+Certified Corpus State will use an RFC 9162-shaped ordered append-only Acceptance Journal whose algorithm-tagged SHA-256 checkpoints contain the accepted leaf count and Merkle root. Formal nodes retain order-independent content identities, while the Corpus Root identifies one exact admission history; both Checkers independently update the compact frontier and resulting root, and lookup indexes, tiles, offsets, caches, and compression remain discardable storage metadata. Hash suites may be versioned later, but published identifiers are never silently reinterpreted under another algorithm.

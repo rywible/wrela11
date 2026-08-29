@@ -1,0 +1,3 @@
+# Root formal authority in a ZF corpus
+
+Wrela's mathematical objects, language semantics, target models, Claims, Proofs, and certified artifacts inhabit a shared formal graph under one Foundation Root containing classical first-order logic, equality, and an exact ZF axiom set without Choice. Separation and Replacement remain ZF schema rules in the Checker Contract: a Proof requests a concrete instance and every Required Checker validates its formula and variable conditions, while any additional foundational axiom requires a distinct Foundation Root. The origin of a Proof grants no authority: human- and machine-produced work is admitted on the same basis when it checks, while conjectures and incomplete work remain outside the Formal Corpus.

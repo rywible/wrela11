@@ -1,0 +1,3 @@
+# Use a linear sequent Proof Tape
+
+Wrela Proofs will encode a small sequent-style calculus as a linear Proof Tape with explicit contexts and substitutions, content-addressed dependency references, and roughly ten to fifteen primitive rules. Its primitive formula language contains only variables, membership, equality, falsity, implication, and universal quantification; other logical vocabulary is derived in the corpus, while bound variables use de Bruijn indices so spelling has no formal identity. Each Checker processes the tape in one forward pass without backtracking or name resolution, balancing manageable proof generation against the streaming throughput and implementation simplicity required of both independent Checkers.

@@ -1,0 +1,3 @@
+# Own the checker and Formal Corpus
+
+Wrela will define and own its canonical proof calculus, formal-object encoding, Checker Contract, and Formal Corpus rather than delegating authority to Lean, Metamath, MM0, or another proof system. The Checker Contract is a self-contained, implementation-independent specification recognizing only classical first-order logic, equality, an exact ZF foundation without Choice, canonical encoding, and explicit dependencies; neither a Checker nor an external formal model defines it. F0 contains no Lean model, dependency, generated code, or replay gate, while untrusted systems may still generate work that every Required Checker independently replays in Wrela's format.

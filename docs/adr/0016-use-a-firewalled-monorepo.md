@@ -1,0 +1,3 @@
+# Use a firewalled monorepo with an independently released kernel
+
+Wrela will keep the formal kernel, hosted corpus platform, language implementation, and cross-boundary tests in one repository under `kernel/`, `corpus-platform/`, `wrela/`, and `integration/`, with one root domain glossary and one root `AGENTS.md` that directs work to a separate check command for each area. The kernel remains a separately released dependency adopted by an explicit platform lock, while dependency rules, path-selected CI, change classification, and review ownership make changes across the formal-authority boundary deliberate without imposing a single monorepo version or root check command.

@@ -52,6 +52,12 @@ The canonical linear sequence of primitive derivation steps whose final judgment
 **Canonical Encoding**:
 The single authoritative binary representation of a Formal Corpus node. Alternative or malformed encodings are invalid rather than aliases for the same content.
 
+**Authoring Model**:
+A typed, non-authoritative representation from which tooling constructs canonical Formal Corpus candidates. It uses named binders, request-local handles, and exact identities for accepted dependencies so authors need not assemble binary tags, widths, ordering, hashes, or de Bruijn indices manually.
+
+**Candidate Bundle**:
+A self-contained authoring request containing an acyclic set of candidate Claims, Derived Objects, and Proofs plus exact references to accepted dependencies. A Candidate Bundle may be checked or proposed for dependency-ordered Corpus Admission against live Certified Corpus State, but it is not Formal Corpus content and failed checking does not retain it.
+
 **Checker Contract**:
 The implementation-independent canonical proof format and validation rules that determine acceptance of Formal Objects and Proofs against first-order logic, equality, ZF, and their declared dependencies. It is Wrela's formal authority; no Checker or external proof assistant defines it.
 
@@ -72,7 +78,7 @@ An infrastructure failure in which Required Checkers disagree about the same can
 The exact logical rules, equality rules, ZF axioms, and ZF schema rules permitted at the leaves of the Formal Corpus dependency graph. A different foundational axiom set has a different Foundation Root.
 
 **Name Binding**:
-An optional association from a human-facing label to a Formal Object, Claim, or Proof. Pinned semantic bindings interpret Wrela source; mutable catalog aliases support discovery, and neither changes the referenced content.
+An optional association from a human-facing label to a Formal Object, Claim, or Proof. Pinned semantic bindings interpret Wrela source; mutable catalog aliases are scoped and resolve to exact target identities for discovery, and neither changes the referenced content.
 _Avoid_: Definition, when referring only to assigning a name
 
 **Semantic Root**:
@@ -95,7 +101,7 @@ An algorithm-tagged Merkle checkpoint committing to the count and ordered histor
 The storage and publication decision to retain a Proof in Wrela's official Formal Corpus. It affects availability and discovery rather than the Proof's formal content or authority.
 
 **Search Overlay**:
-Non-authoritative names, indexes, rankings, provenance, measurements, and other metadata used to discover useful Formal Corpus nodes.
+Non-authoritative names, rankings, provenance, measurements, and other metadata used to discover useful Formal Corpus nodes. Durable catalog records preserve authored metadata; disposable indexes derived from those records and the Formal Corpus may be deleted and rebuilt without changing either.
 
 ## Realization
 

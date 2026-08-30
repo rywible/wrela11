@@ -411,6 +411,8 @@ def certified_object_claim_corpus(candidate, object_claim_content=object_claim, 
 
 positive = {
     "reuse-accepted-claim": corpus([(base_id, base_claim, base_evidence)], [], [], reuse),
+    "name-count-at-limit": corpus(
+        [(base_id, base_claim, base_evidence)], [], [("", 1, base_id)] * 4096, reuse),
     "reuse-same-claim-distinct-proof-a": corpus([(base_id, base_claim, base_evidence)], [], [], reuse),
     "reuse-same-claim-distinct-proof-b": corpus([(base_id, base_claim, base_evidence)], [], [], proof(dependent_claim, [step(24, base_formula, base_id), step(24, base_formula, base_id)])),
     "changed-dependency-changes-claim-identity": corpus(

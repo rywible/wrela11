@@ -1,0 +1,3 @@
+# Author through stateless Candidate Bundles
+
+Agents will construct formal knowledge with a typed Authoring Model and submit a complete acyclic Candidate Bundle containing request-local handles and exact accepted dependency identities to the hosted corpus service. Checking retains no server-side draft, and admission deterministically lowers and prechecks the whole bundle against live Certified Corpus State before publishing dependency-first admissions; a crash may leave a valid prefix for an idempotent retry, deliberately avoiding persistent workspaces, local corpus replicas, and atomic multi-Claim transactions.

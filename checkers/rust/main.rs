@@ -291,17 +291,6 @@ fn scan_formula(data: &[u8], scope: u32, level: u32) -> Option<usize> {
     Some(used)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Judgment {
-    depth: u32,
-    context: Vec<Formula>,
-    conclusion: Formula,
-}
-
-struct Step {
-    judgment: Judgment,
-}
-
 fn take_u32(data: &[u8], offset: &mut usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let value = u32::from_be_bytes(data.get(*offset..end)?.try_into().ok()?);
@@ -309,46 +298,51 @@ fn take_u32(data: &[u8], offset: &mut usize) -> Option<u32> {
     Some(value)
 }
 
-fn parse_judgment(data: &[u8]) -> Option<(Judgment, usize)> {
-    let mut offset = 0;
-    let depth = take_u32(data, &mut offset)?;
-    let count = take_u32(data, &mut offset)? as usize;
-    if count > MAX_CONTEXT_SIZE {
-        return None;
-    }
-    let mut context = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (formula, used) = parse_formula(&data[offset..], depth, 1)?;
-        offset = offset.checked_add(used)?;
-        context.push(formula);
-    }
-    let (conclusion, used) = parse_formula(&data[offset..], depth, 1)?;
-    offset = offset.checked_add(used)?;
-    Some((
-        Judgment {
-            depth,
-            context,
-            conclusion,
-        },
-        offset,
-    ))
+struct JudgmentScan {
+    depth: u32,
+    count: usize,
+    first_end: usize,
+    used: usize,
 }
 
-fn scan_judgment(data: &[u8]) -> Option<usize> {
+fn borrow_bare_judgment<'a>(data: &'a [u8], scan: &JudgmentScan) -> Option<ExtendedJudgment<'a>> {
+    let mut offset = 8;
+    let mut context = FormulaContext::with_capacity(scan.count);
+    if scan.count > 0 {
+        context.push(data.get(offset..scan.first_end)?);
+        offset = scan.first_end;
+        for _ in 1..scan.count {
+            let start = offset;
+            offset = offset.checked_add(scan_formula(data.get(offset..)?, scan.depth, 1)?)?;
+            context.push(data.get(start..offset)?);
+        }
+    }
+    Some(ExtendedJudgment {
+        depth: scan.depth,
+        context,
+        conclusion: data.get(offset..scan.used)?,
+    })
+}
+
+fn scan_judgment(data: &[u8]) -> Option<JudgmentScan> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
     let count = take_u32(data, &mut offset)? as usize;
     if count > MAX_CONTEXT_SIZE {
         return None;
     }
-    for _ in 0..count {
+    let mut first_end = offset;
+    for index in 0..count {
         offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
         if offset > MAX_JUDGMENT_BYTES {
             return None;
         }
+        if index == 0 {
+            first_end = offset;
+        }
     }
     offset = offset.checked_add(scan_formula(&data[offset..], depth, 1)?)?;
-    Some(offset)
+    Some(JudgmentScan { depth, count, first_end, used: offset })
 }
 
 
@@ -362,8 +356,7 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
     let payload = &data[11..];
     let (_, _, claim_len) = node(payload)?;
     let claim = &payload[..claim_len];
-    let (claim_formula, claim_used) = parse_formula(claim, 0, 1)?;
-    if claim_used != claim.len() || payload.len() < claim_len + 4 {
+    if scan_formula(claim, 0, 1)? != claim.len() || payload.len() < claim_len + 4 {
         return None;
     }
     let count = u32::from_be_bytes(payload[claim_len..claim_len + 4].try_into().ok()?);
@@ -371,13 +364,14 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let mut rest = &payload[claim_len + 4..];
-    let mut steps: Vec<Step> = Vec::with_capacity(count as usize);
     let mut extended_steps: Vec<ExtendedJudgment> = Vec::with_capacity(count as usize);
+    let no_objects = HashSet::new();
     let mut tape_judgment_bytes = 0usize;
     for _ in 0..count {
         let (rule, body, used) = node(rest)?;
         rest = &rest[used..];
-        let judgment_bytes = scan_judgment(body)?;
+        let scan = scan_judgment(body)?;
+        let judgment_bytes = scan.used;
         if judgment_bytes > MAX_JUDGMENT_BYTES {
             return None;
         }
@@ -385,16 +379,8 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
         if tape_judgment_bytes > MAX_TAPE_JUDGMENT_BYTES {
             return None;
         }
-        let (judgment, mut offset) = parse_judgment(body)?;
-        if offset != judgment_bytes {
-            return None;
-        }
-        let extended_judgment = ExtendedJudgment {
-            depth: judgment.depth,
-            context: judgment.context.iter().map(encode_formula).collect(),
-            conclusion: encode_formula(&judgment.conclusion),
-        };
-        let no_objects = HashSet::new();
+        let extended_judgment = borrow_bare_judgment(body, &scan)?;
+        let mut offset = judgment_bytes;
         match rule {
             1..=14 => validate_primitive_rule(
                 rule,
@@ -405,11 +391,11 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
                 &no_objects,
             )?,
             15..=21 => {
-                let expected = zf_axioms().get((rule - 15) as usize)?.clone();
+                let expected = encode_formula(zf_axioms().get((rule - 15) as usize)?);
                 if offset != body.len()
-                    || judgment.depth != 0
-                    || !judgment.context.is_empty()
-                    || judgment.conclusion != expected
+                    || extended_judgment.depth != 0
+                    || !extended_judgment.context.is_empty()
+                    || extended_judgment.conclusion != expected
                 {
                     return None;
                 }
@@ -428,9 +414,9 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
                     replacement_instance(&template, parameters)?
                 };
                 if offset != body.len()
-                    || judgment.depth != 0
-                    || !judgment.context.is_empty()
-                    || judgment.conclusion != expected
+                    || extended_judgment.depth != 0
+                    || !extended_judgment.context.is_empty()
+                    || extended_judgment.conclusion != encode_formula(&expected)
                 {
                     return None;
                 }
@@ -441,13 +427,12 @@ fn check_proof(data: &[u8]) -> Option<&[u8]> {
             return None;
         }
         extended_steps.push(extended_judgment);
-        steps.push(Step { judgment });
     }
-    let final_judgment = &steps.last()?.judgment;
+    let final_judgment = extended_steps.last()?;
     if !rest.is_empty()
         || final_judgment.depth != 0
         || !final_judgment.context.is_empty()
-        || final_judgment.conclusion != claim_formula
+        || final_judgment.conclusion != claim
     {
         return None;
     }
@@ -667,10 +652,58 @@ fn has_cycle(
     false
 }
 
-struct ExtendedJudgment {
+#[derive(PartialEq, Eq)]
+struct FormulaContext<'a> {
+    first: Option<&'a [u8]>,
+    rest: Vec<&'a [u8]>,
+}
+
+impl<'a> FormulaContext<'a> {
+    fn with_capacity(count: usize) -> Self {
+        Self {
+            first: None,
+            rest: Vec::with_capacity(count.saturating_sub(1)),
+        }
+    }
+
+    fn push(&mut self, formula: &'a [u8]) {
+        if self.first.is_none() {
+            self.first = Some(formula);
+        } else {
+            self.rest.push(formula);
+        }
+    }
+
+    fn len(&self) -> usize {
+        usize::from(self.first.is_some()) + self.rest.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.first.is_none()
+    }
+
+    fn get(&self, index: usize) -> Option<&'a [u8]> {
+        if index == 0 { self.first } else { self.rest.get(index - 1).copied() }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &&'a [u8]> {
+        self.first.iter().chain(self.rest.iter())
+    }
+
+    fn to_vec(&self) -> Vec<&'a [u8]> {
+        self.iter().copied().collect()
+    }
+
+    fn matches(&self, formulas: &[&[u8]]) -> bool {
+        self.len() == formulas.len()
+            && self.iter().zip(formulas).all(|(left, right)| *left == *right)
+    }
+}
+
+struct ExtendedJudgment<'a> {
     depth: u32,
-    context: Vec<Vec<u8>>,
-    conclusion: Vec<u8>,
+    context: FormulaContext<'a>,
+    conclusion: &'a [u8],
 }
 
 fn extended_term_parts(data: &[u8]) -> Option<(u8, &[u8], usize)> {
@@ -746,7 +779,7 @@ fn substitute_extended_formula(data: &[u8], replacement: &[u8], binders: u32) ->
     }
 }
 
-fn extended_binary_formula(formula: &[u8], wanted: u8) -> Option<(Vec<u8>, Vec<u8>)> {
+fn extended_binary_formula(formula: &[u8], wanted: u8) -> Option<(&[u8], &[u8])> {
     let (tag, payload, used) = node(formula)?;
     if tag != wanted || used != formula.len() { return None; }
     let first = if wanted == 2 || wanted == 3 {
@@ -754,27 +787,27 @@ fn extended_binary_formula(formula: &[u8], wanted: u8) -> Option<(Vec<u8>, Vec<u
     } else {
         node(payload)?.2
     };
-    Some((payload[..first].to_vec(), payload[first..].to_vec()))
+    Some((&payload[..first], &payload[first..]))
 }
 
-fn extended_forall_body(formula: &[u8]) -> Option<Vec<u8>> {
+fn extended_forall_body(formula: &[u8]) -> Option<&[u8]> {
     let (tag, payload, used) = node(formula)?;
-    (tag == 6 && used == formula.len()).then(|| payload.to_vec())
+    (tag == 6 && used == formula.len()).then_some(payload)
 }
 
-fn same_extended_frame(a: &ExtendedJudgment, b: &ExtendedJudgment) -> bool {
+fn same_extended_frame(a: &ExtendedJudgment<'_>, b: &ExtendedJudgment<'_>) -> bool {
     a.depth == b.depth && a.context == b.context
 }
 
-fn validate_primitive_rule(
+fn validate_primitive_rule<'a>(
     rule: u8,
-    body: &[u8],
+    body: &'a [u8],
     at: &mut usize,
-    judgment: &ExtendedJudgment,
-    steps: &[ExtendedJudgment],
+    judgment: &ExtendedJudgment<'a>,
+    steps: &[ExtendedJudgment<'a>],
     declared_objects: &HashSet<[u8; 32]>,
 ) -> Option<()> {
-    let prior = |index: u32| -> Option<&ExtendedJudgment> { steps.get(index as usize) };
+    let prior = |index: u32| -> Option<&ExtendedJudgment<'a>> { steps.get(index as usize) };
     match rule {
         1 => {
             let index = take_u32(body, at)? as usize;
@@ -784,32 +817,32 @@ fn validate_primitive_rule(
             let premise = prior(take_u32(body, at)?)?;
             let insertion = take_u32(body, at)? as usize;
             let inserted_len = scan_extended_formula_len(body.get(*at..)?, judgment.depth, 1)?;
-            let inserted = body[*at..*at + inserted_len].to_vec(); *at += inserted_len;
+            let inserted = &body[*at..*at + inserted_len]; *at += inserted_len;
             let mut inserted_objects = HashSet::new();
             scan_extended_formula(&inserted, judgment.depth, 1, &mut inserted_objects)?;
-            let mut expected = premise.context.clone();
+            let mut expected = premise.context.to_vec();
             if insertion > expected.len() { return None; }
             expected.insert(insertion, inserted);
             if !inserted_objects.is_subset(declared_objects)
                 || premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                || expected != judgment.context { return None; }
+                || !judgment.context.matches(&expected) { return None; }
         }
         3 => {
             let premise = prior(take_u32(body, at)?)?;
             let index = take_u32(body, at)? as usize;
-            let mut expected = judgment.context.clone();
-            let duplicate = expected.get(index)?.clone(); expected.insert(index + 1, duplicate);
+            let mut expected = judgment.context.to_vec();
+            let duplicate = *expected.get(index)?; expected.insert(index + 1, duplicate);
             if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                || premise.context != expected { return None; }
+                || !premise.context.matches(&expected) { return None; }
         }
         4 => {
             let premise = prior(take_u32(body, at)?)?;
             let index = take_u32(body, at)? as usize;
-            let mut expected = premise.context.clone();
+            let mut expected = premise.context.to_vec();
             if index.checked_add(1)? >= expected.len() { return None; }
             expected.swap(index, index + 1);
             if premise.depth != judgment.depth || premise.conclusion != judgment.conclusion
-                || expected != judgment.context { return None; }
+                || !judgment.context.matches(&expected) { return None; }
         }
         5 => {
             let premise = prior(take_u32(body, at)?)?;
@@ -818,8 +851,8 @@ fn validate_primitive_rule(
         6 => {
             let premise = prior(take_u32(body, at)?)?;
             let (antecedent, consequent) = extended_binary_formula(&judgment.conclusion, 5)?;
-            let mut expected = judgment.context.clone(); expected.push(antecedent);
-            if premise.depth != judgment.depth || premise.context != expected
+            let mut expected = judgment.context.to_vec(); expected.push(antecedent);
+            if premise.depth != judgment.depth || !premise.context.matches(&expected)
                 || premise.conclusion != consequent { return None; }
         }
         7 => {
@@ -842,7 +875,10 @@ fn validate_primitive_rule(
             let forall_body = extended_forall_body(&judgment.conclusion)?;
             let lifted: Option<Vec<_>> = judgment.context.iter()
                 .map(|formula| lift_extended_formula(formula, 1, 0)).collect();
-            if premise.depth != judgment.depth.checked_add(1)? || premise.context != lifted?
+            let lifted = lifted?;
+            if premise.depth != judgment.depth.checked_add(1)?
+                || premise.context.len() != lifted.len()
+                || !premise.context.iter().zip(&lifted).all(|(left, right)| *left == right.as_slice())
                 || premise.conclusion != forall_body { return None; }
         }
         10 => {
@@ -864,7 +900,7 @@ fn validate_primitive_rule(
         12 => {
             let premise = prior(take_u32(body, at)?)?;
             let (left, right) = extended_binary_formula(&premise.conclusion, 3)?;
-            let mut pair = right; pair.extend(left);
+            let mut pair = right.to_vec(); pair.extend(left);
             if !same_extended_frame(premise, judgment) || judgment.conclusion != encode_node(3, &pair)? { return None; }
         }
         13 => {
@@ -872,7 +908,7 @@ fn validate_primitive_rule(
             let right_premise = prior(take_u32(body, at)?)?;
             let (left, middle) = extended_binary_formula(&left_premise.conclusion, 3)?;
             let (middle2, right) = extended_binary_formula(&right_premise.conclusion, 3)?;
-            let mut pair = left; pair.extend(right);
+            let mut pair = left.to_vec(); pair.extend(right);
             if !same_extended_frame(left_premise, judgment) || !same_extended_frame(right_premise, judgment)
                 || middle != middle2 || judgment.conclusion != encode_node(3, &pair)? { return None; }
         }
@@ -894,47 +930,44 @@ fn validate_primitive_rule(
     Some(())
 }
 
-fn scan_extended_judgment(data: &[u8]) -> Option<usize> {
+fn scan_extended_judgment(data: &[u8]) -> Option<JudgmentScan> {
     let mut offset = 0;
     let depth = take_u32(data, &mut offset)?;
     let count = take_u32(data, &mut offset)? as usize;
     if count > MAX_CONTEXT_SIZE {
         return None;
     }
-    for _ in 0..count {
+    let mut first_end = offset;
+    for index in 0..count {
         offset = offset.checked_add(scan_extended_formula_len(data.get(offset..)?, depth, 1)?)?;
         if offset > MAX_JUDGMENT_BYTES {
             return None;
         }
+        if index == 0 {
+            first_end = offset;
+        }
     }
     offset = offset.checked_add(scan_extended_formula_len(data.get(offset..)?, depth, 1)?)?;
-    Some(offset)
+    Some(JudgmentScan { depth, count, first_end, used: offset })
 }
 
-fn parse_extended_judgment(data: &[u8]) -> Option<(ExtendedJudgment, usize)> {
-    let mut offset = 0;
-    let depth = take_u32(data, &mut offset)?;
-    let count = take_u32(data, &mut offset)? as usize;
-    if count > MAX_CONTEXT_SIZE {
-        return None;
+fn borrow_extended_judgment<'a>(data: &'a [u8], scan: &JudgmentScan) -> Option<ExtendedJudgment<'a>> {
+    let mut offset = 8;
+    let mut context = FormulaContext::with_capacity(scan.count);
+    if scan.count > 0 {
+        context.push(data.get(offset..scan.first_end)?);
+        offset = scan.first_end;
+        for _ in 1..scan.count {
+            let start = offset;
+            offset = offset.checked_add(scan_extended_formula_len(data.get(offset..)?, scan.depth, 1)?)?;
+            context.push(data.get(start..offset)?);
+        }
     }
-    let mut context = Vec::with_capacity(count);
-    for _ in 0..count {
-        let n = scan_extended_formula_len(data.get(offset..)?, depth, 1)?;
-        context.push(data[offset..offset + n].to_vec());
-        offset += n;
-    }
-    let n = scan_extended_formula_len(data.get(offset..)?, depth, 1)?;
-    let conclusion = data[offset..offset + n].to_vec();
-    offset += n;
-    Some((
-        ExtendedJudgment {
-            depth,
-            context,
-            conclusion,
-        },
-        offset,
-    ))
+    Some(ExtendedJudgment {
+        depth: scan.depth,
+        context,
+        conclusion: data.get(offset..scan.used)?,
+    })
 }
 
 fn check_corpus_proof(
@@ -970,11 +1003,13 @@ fn check_corpus_proof(
     }
     let mut total = 0usize;
     let mut used_claims = HashSet::new();
+    let mut objects = HashSet::new();
     let mut steps: Vec<ExtendedJudgment> = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let (rule, body, n) = node(payload.get(offset..)?)?;
         offset += n;
-        let prefix = scan_extended_judgment(body)?;
+        let scan = scan_extended_judgment(body)?;
+        let prefix = scan.used;
         if prefix > MAX_JUDGMENT_BYTES {
             return None;
         }
@@ -982,11 +1017,9 @@ fn check_corpus_proof(
         if total > MAX_TAPE_JUDGMENT_BYTES {
             return None;
         }
-        let (judgment, mut at) = parse_extended_judgment(body)?;
-        if at != prefix {
-            return None;
-        }
-        let mut objects = HashSet::new();
+        let judgment = borrow_extended_judgment(body, &scan)?;
+        let mut at = prefix;
+        objects.clear();
         for f in judgment
             .context
             .iter()
@@ -1223,27 +1256,30 @@ fn sha256(input: &[u8]) -> [u8; 32] {
         0x5be0cd19,
     ];
     for chunk in data.chunks_exact(64) {
-        let mut w = [0u32; 64];
+        let mut w = [0u32; 16];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
         }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
         let mut v = h;
         for i in 0..64 {
+            let schedule = i & 15;
+            if i >= 16 {
+                let earlier = w[(i + 1) & 15];
+                let later = w[(i + 14) & 15];
+                let s0 = earlier.rotate_right(7) ^ earlier.rotate_right(18) ^ (earlier >> 3);
+                let s1 = later.rotate_right(17) ^ later.rotate_right(19) ^ (later >> 10);
+                w[schedule] = w[schedule]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[(i + 9) & 15])
+                    .wrapping_add(s1);
+            }
             let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
             let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
             let t1 = v[7]
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(w[schedule]);
             let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
             let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
             let t2 = s0.wrapping_add(maj);
@@ -1769,12 +1805,34 @@ fn node_wrap(tag: u8, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(payload);
     out
 }
-fn reusable_bare(request: &[u8]) -> Option<([u8; 32], Vec<u8>, Vec<u8>)> {
-    let formula = check_proof(request)?.to_vec();
+fn admitted_bare_claim(request: &[u8]) -> Option<&[u8]> {
+    if request.len() < 11
+        || request.len() > MAX_PROOF_BYTES as usize
+        || &request[..7] != b"WRPF\0\x01\x01"
+        || u32::from_be_bytes(request[7..11].try_into().ok()?) as usize != request.len() - 11
+    {
+        return None;
+    }
+    let payload = &request[11..];
+    let (_, _, claim_len) = node(payload)?;
+    let claim = &payload[..claim_len];
+    let (_, used) = parse_formula(claim, 0, 1)?;
+    if used != claim.len() || payload.len() < claim_len + 4 {
+        return None;
+    }
+    let count = u32::from_be_bytes(payload[claim_len..claim_len + 4].try_into().ok()?);
+    (count > 0 && count <= MAX_TAPE_LENGTH).then_some(claim)
+}
+fn reusable_bare_content(formula: &[u8]) -> ([u8; 32], Vec<u8>) {
     let mut p = 0u32.to_be_bytes().to_vec();
-    p.extend_from_slice(&formula);
+    p.extend_from_slice(formula);
     let content = node_wrap(0x30, &p);
     let id = sha256(&[b"WRELA-CLAIM-ID-V1\0".as_slice(), content.as_slice()].concat());
+    (id, content)
+}
+fn reusable_bare(request: &[u8]) -> Option<([u8; 32], Vec<u8>, Vec<u8>)> {
+    let formula = check_proof(request)?.to_vec();
+    let (id, content) = reusable_bare_content(&formula);
     let evidence = node_wrap(0x33, request);
     let mut record = content.clone();
     record.extend(evidence);
@@ -1801,6 +1859,10 @@ fn read_all(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
         .read_to_end(&mut b)
         .ok()?;
     Some(b)
+}
+fn read_candidate(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = read_all(path, MAX_PROOF_BYTES + 1)?;
+    (bytes.len() as u64 <= MAX_PROOF_BYTES).then_some(bytes)
 }
 fn accepted_from(entries: &[JournalEntry]) -> Option<HashSet<[u8; 32]>> {
     let mut accepted = HashSet::new();
@@ -2020,7 +2082,15 @@ fn validate_candidate_store(
             MAX_PROOF_BYTES,
         )?;
         let (actual_kind, d, f, used) = parse_content_node(&content)?;
-        if used != content.len() || actual_kind != kind {
+        let domain = if kind == 1 {
+            b"WRELA-CLAIM-ID-V1".as_slice()
+        } else {
+            b"WRELA-FORMAL-OBJECT-ID-V1".as_slice()
+        };
+        if used != content.len()
+            || actual_kind != kind
+            || sha256(&[domain, b"\0", content.as_slice()].concat()) != id
+        {
             return None;
         }
         indexes.insert(id, corpus_entries.len());
@@ -2280,13 +2350,24 @@ fn auth_dependency(
             return Some(());
         }
     }
+    let admitted_request = &record[68..];
+    let formula = admitted_bare_claim(admitted_request)?;
+    if sha256(&[b"WRELA-CLAIM-ID-V1\0".as_slice(), formula].concat()) != claim
+        || node != formula
+    {
+        return None;
+    }
     let proof_bytes = read_regular_file(
         &view.join("proofs")
             .join(proof.iter().map(|b| format!("{b:02x}")).collect::<String>()),
         MAX_PROOF_BYTES,
     )?;
-    if sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof_bytes.as_slice()].concat()) != proof { return None; }
-    if proof_bytes.starts_with(b"WRPF") && reusable_bare(&proof_bytes)?.0 == *id {
+    if proof_bytes != admitted_request
+        || sha256(&[b"WRELA-PROOF-ID-V1\0".as_slice(), proof_bytes.as_slice()].concat()) != proof
+    {
+        return None;
+    }
+    if reusable_bare_content(formula).0 == *id {
         return Some(());
     }
     None
@@ -2374,7 +2455,7 @@ fn prepare_store(
     if cp != prior_cp {
         return None;
     }
-    let request = read_all(candidate, MAX_PROOF_BYTES + 1)?;
+    let request = read_candidate(candidate)?;
     let (claim, proof, claim_node, proof_bytes, additions, _) = validate_candidate_store(prior, &request, &entries)?;
     let leaf = admission_leaf(&claim, &proof, &request);
     let next = append_frontier(count, &mut frontier, leaf)?;
@@ -2458,7 +2539,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 if cp != args[4].to_string_lossy() {
                     return None;
                 }
-                let request = read_all(std::path::Path::new(&args[3]), MAX_PROOF_BYTES + 1)?;
+                let request = read_candidate(std::path::Path::new(&args[3]))?;
                 let (claim, proof, _, _, _, _) = validate_candidate_store(view, &request, &entries)?;
                 let next = append_frontier(count, &mut frontier, admission_leaf(&claim, &proof, &request))?;
                 Some(format!(
@@ -2481,7 +2562,7 @@ fn store_dispatch(args: &[std::ffi::OsString]) -> bool {
                 let ordinal = parse_canonical_u64(&args[4])?;
                 let view = std::path::Path::new(&args[2]);
                 is_current_checker_view(view, "rust", ordinal, &args[5].to_string_lossy())?;
-                let request = read_all(std::path::Path::new(&args[3]), MAX_PROOF_BYTES + 1)?;
+                let request = read_candidate(std::path::Path::new(&args[3]))?;
                 let (claim, proof, reads) = validate_candidate_warm(view, &request, ordinal, &args[5].to_string_lossy())?;
                 Some(format!("ACCEPT claim={} proof={} mode=warm dependency_reads={} proof_replays=0 corpus_nodes_loaded={}\n",claim.iter().map(|b|format!("{b:02x}")).collect::<String>(),proof.iter().map(|b|format!("{b:02x}")).collect::<String>(),reads,reads))
             }

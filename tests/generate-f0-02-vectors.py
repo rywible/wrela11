@@ -132,6 +132,37 @@ positive = {
     ]),
 }
 
+# Exact inclusive resource boundaries must accept; rejection-only vectors do
+# not detect an implementation that is one unit too strict.
+depth_at_limit = equal(var(0), var(0))
+for _ in range(63):
+    depth_at_limit = forall(depth_at_limit)
+positive["formula-depth-at-limit"] = with_golden([
+    step(1, 0, [depth_at_limit], depth_at_limit, u32(0)),
+])
+
+
+def balanced_false_formula(leaves):
+    if leaves == 1:
+        return FALSE
+    left = leaves // 2
+    return implies(balanced_false_formula(left), balanced_false_formula(leaves - left))
+
+
+large_context_formula = forall(balanced_false_formula(6423))
+assert len(large_context_formula) == 64_230
+maximum_context = [FALSE] * 255 + [large_context_formula]
+maximum_judgment_step = step(11, 1, maximum_context, equal(var(0), var(0)), var(0))
+assert len(judgment(1, maximum_context, equal(var(0), var(0)))) == 65_536
+positive["context-and-judgment-at-limit"] = with_golden([maximum_judgment_step])
+
+minimum_assumption = step(1, 0, [FALSE], FALSE, u32(0))
+minimum_reflexivity = step(11, 1, [], equal(var(0), var(0)), var(0))
+cumulative_prefix = [minimum_assumption] * 29_101 + [minimum_reflexivity] * 13
+assert 29_101 * 18 + 13 * 31 + 31 + 36 == 524_288
+positive["cumulative-judgment-at-limit"] = with_golden(cumulative_prefix)
+assert len(positive["cumulative-judgment-at-limit"]) <= 1_048_576
+
 
 # Each rule mutation is paired with a process-level accepting control. The pair
 # shares valid setup and a valid closed golden tail. Consequently, relaxing the

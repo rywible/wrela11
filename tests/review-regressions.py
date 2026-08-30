@@ -100,6 +100,22 @@ def padded_valid_wrci(build, size, label):
     return output
 
 
+def repeated_reuse_candidate(build, reuse_count, assumption_count):
+    source = (build / "f0-04-vectors" / "accept-reuse-accepted-claim.candidate").read_bytes()
+    payload = source[5:]
+    claim_length = 5 + struct.unpack(">I", payload[1:5])[0]
+    step_offset = claim_length + 4
+    step_length = 5 + struct.unpack(">I", payload[step_offset + 1:step_offset + 5])[0]
+    claim_node = payload[:claim_length]
+    reuse_step = payload[step_offset:step_offset + step_length]
+    falsity = binary_node(0x04, b"")
+    assumption_body = struct.pack(">II", 0, 1) + falsity + falsity + struct.pack(">I", 0)
+    assumption_step = binary_node(0x01, assumption_body)
+    proof_payload = claim_node + struct.pack(">I", reuse_count + assumption_count)
+    proof_payload += assumption_step * assumption_count + reuse_step * reuse_count
+    return binary_node(0x32, proof_payload)
+
+
 def run(args, timeout=8):
     return subprocess.run(args, capture_output=True, timeout=timeout)
 
@@ -209,6 +225,24 @@ def complete_input_boundaries(build, checker, language, executed):
     ], f"resource.store-propose-complete-input.{language}"))
 
 
+def valid_oversized_corpus_boundaries(build, checker, language, executed):
+    reuse_count, assumption_count = 14_326, 100
+    request = repeated_reuse_candidate(build, reuse_count, assumption_count)
+    assert len(request) == MAX_INPUT + 1
+    assert reuse_count * 36 + assumption_count * 18 <= 524_288
+    path = build / "valid-oversized-corpus.candidate"
+    path.write_bytes(request)
+
+    view = build / "persistent-corpus" / "current" / language
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    executed.add(reject([
+        checker, "--store-propose", os.fspath(view), os.fspath(path), checkpoint,
+    ], f"resource.store-propose-valid-oversized-corpus.{language}", timeout=20))
+    executed.add(reject([
+        checker, "--store-warm", os.fspath(view), os.fspath(path), "1", checkpoint,
+    ], f"resource.store-warm-valid-oversized-corpus.{language}", timeout=20))
+
+
 def index_length_boundaries(build, checker, language, executed):
     source = build / "warm-corpus"
     store = build / f"index-length-overflow-{language}"
@@ -280,6 +314,68 @@ def special_file_boundaries(build, checker, language, executed):
         executed.add(reject([
             checker, "--store-warm", os.fspath(view), os.fspath(candidate), "2", checkpoint,
         ], f"resource.special-file-{label}.{language}", timeout=2))
+
+
+def missing_journal_claim_node(build, checker, language, executed):
+    source = build / "persistent-corpus"
+    store = build / f"missing-journal-claim-node-{language}"
+    shutil.copytree(source, store, symlinks=True)
+    view = store / "current" / language
+    admitted_claim = "8113b8df46f9cfe40b97b738e1a4c6d385422a7ef4235eb7e68ebc4e6a07ab4c"
+    (view / "nodes" / admitted_claim).unlink()
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    candidate = build / "f0-04-vectors" / "accept-reuse-accepted-claim.candidate"
+    executed.add(reject([
+        checker, "--store-warm", os.fspath(view), os.fspath(candidate), "1", checkpoint,
+    ], f"prior-state.missing-journal-claim-node.{language}"))
+
+
+def dependency_address_race(build, checker, language, executed):
+    source = build / "persistent-corpus" / "current" / language
+    view = build / f"dependency-address-race-{language}"
+    shutil.copytree(source, view)
+    dependency = bytes.fromhex("fed40025d74a3174b4d1a13a70c7a75b6f67e75264e24e441c8c855a3eff31e1")
+    falsity = binary_node(0x04, b"")
+    corrupt_dependency = binary_node(0x30, struct.pack(">I", 0) + falsity)
+    claim = binary_node(0x30, struct.pack(">I", 1) + b"\x01" + dependency + falsity)
+    body = struct.pack(">II", 0, 0) + falsity + dependency
+    candidate = binary_node(0x32, claim + struct.pack(">I", 1) + binary_node(0x18, body))
+    checkpoint = (view / "generation").read_text().strip().split(":", 1)[1]
+    fifo = build / f"dependency-address-race-{language}.fifo"
+    os.mkfifo(fifo)
+    process = subprocess.Popen(
+        [checker, "--store-propose", os.fspath(view), os.fspath(fifo), checkpoint],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    descriptor = None
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                descriptor = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError:
+                if process.poll() is not None:
+                    break
+                time.sleep(0.005)
+        if descriptor is None:
+            raise AssertionError(f"prior-state.dependency-address-race.{language}: candidate reader did not open")
+        (view / "nodes" / dependency.hex()).write_bytes(corrupt_dependency)
+        os.write(descriptor, candidate)
+        os.close(descriptor)
+        descriptor = None
+        stdout, _ = process.communicate(timeout=5)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    case = f"prior-state.dependency-address-race.{language}"
+    if process.returncode == 0 or stdout != b"REJECT\n":
+        raise AssertionError(f"{case}: expected canonical rejection, got {(process.returncode, stdout)!r}")
+    executed.add(case)
 
 
 def special_directory_boundaries(build, checker, language, executed):
@@ -630,6 +726,54 @@ def journal_boundaries(build, checker, language, executed):
     executed.add(reject([checker, "--store-validate", os.fspath(view), "1"], f"journal.count-vs-remaining.{language}"))
 
 
+def valid_journal_at_limit(build, checker, language, executed):
+    view = build / f"valid-journal-at-limit-{language}"
+    (view / "nodes").mkdir(parents=True)
+    (view / "proofs").mkdir()
+    golden = (build / "golden.proof").read_bytes()
+    golden_claim_length = 5 + struct.unpack(">I", golden[12:16])[0]
+    golden_claim_node = golden[11:11 + golden_claim_length]
+    golden_claim = sha(b"WRELA-CLAIM-ID-V1\0" + golden_claim_node)
+    golden_proof = sha(b"WRELA-PROOF-ID-V1\0" + golden)
+    reusable_node = binary_node(0x30, struct.pack(">I", 0) + golden_claim_node)
+    reusable = sha(b"WRELA-CLAIM-ID-V1\0" + reusable_node)
+
+    request_a = repeated_reuse_candidate(build, 14_360, 5)
+    request_b = repeated_reuse_candidate(build, 14_343, 51)
+    assert len(request_a) == 1_048_494 and len(request_b) == 1_048_495
+    claim_length = 5 + struct.unpack(">I", request_a[6:10])[0]
+    claim_node = request_a[5:5 + claim_length]
+    assert request_b[5:5 + claim_length] == claim_node
+    assert reusable in claim_node
+    claim = sha(b"WRELA-CLAIM-ID-V1\0" + claim_node)
+    proof_a = sha(b"WRELA-PROOF-ID-V1\0" + request_a)
+    proof_b = sha(b"WRELA-PROOF-ID-V1\0" + request_b)
+
+    (view / "nodes" / golden_claim.hex()).write_bytes(golden_claim_node)
+    (view / "nodes" / reusable.hex()).write_bytes(reusable_node)
+    (view / "nodes" / claim.hex()).write_bytes(claim_node)
+    (view / "proofs" / golden_proof.hex()).write_bytes(golden)
+    (view / "proofs" / proof_a.hex()).write_bytes(request_a)
+    (view / "proofs" / proof_b.hex()).write_bytes(request_b)
+    entries = [(golden_claim, golden_proof, golden)]
+    entries += [(claim, proof_a, request_a), (claim, proof_b, request_b)] * 8
+    journal_bytes = journal(entries)
+    assert len(entries) == 17 and len(journal_bytes) == MAX_JOURNAL
+    (view / "journal").write_bytes(journal_bytes)
+    frontier = {}
+    for ordinal, entry in enumerate(entries):
+        append_frontier(ordinal, frontier, leaf(*entry))
+    cp = checkpoint(len(entries), frontier)
+    (view / "state").write_bytes(state(len(entries), frontier))
+    (view / "generation").write_text(f"{len(entries)}:{cp}\n")
+    executed.add(accept(
+        [checker, "--store-validate", os.fspath(view), str(len(entries))],
+        (cp + "\n").encode(),
+        f"journal.valid-at-limit.{language}",
+        timeout=20,
+    ))
+
+
 def changing_journal(build, checker, language, executed, grow, operation):
     source = build / "persistent-corpus" / "current" / language
     view = build / f"journal-{language}-{operation}-changing-{'grow' if grow else 'metadata'}"
@@ -712,9 +856,12 @@ def main():
         forge_authority(build, checker, language, executed)
         strict_ordinals(build, checker, language, executed)
         complete_input_boundaries(build, checker, language, executed)
+        valid_oversized_corpus_boundaries(build, checker, language, executed)
         index_length_boundaries(build, checker, language, executed)
         index_grammar_boundaries(build, checker, language, executed)
         special_file_boundaries(build, checker, language, executed)
+        missing_journal_claim_node(build, checker, language, executed)
+        dependency_address_race(build, checker, language, executed)
         special_directory_boundaries(build, checker, language, executed)
         generation_name_binding(build, checker, language, executed)
         prepare_special_file_boundaries(build, checker, language, executed)
@@ -726,6 +873,7 @@ def main():
         large_unique_replay(build, checker, language, executed)
         success_grammar(build, checker, language, executed)
         journal_boundaries(build, checker, language, executed)
+        valid_journal_at_limit(build, checker, language, executed)
         for operation in ("validate", "replay"):
             changing_journal(build, checker, language, executed, False, operation)
             changing_journal(build, checker, language, executed, True, operation)

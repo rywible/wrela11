@@ -345,12 +345,6 @@ func sameFormula(a, b *formula) bool {
 	return false
 }
 
-type judgment struct {
-	depth       uint32
-	assumptions []*formula
-	conclusion  *formula
-}
-
 func readU32(data []byte, offset *int) (uint32, bool) {
 	if *offset > len(data)-4 {
 		return 0, false
@@ -360,58 +354,67 @@ func readU32(data []byte, offset *int) (uint32, bool) {
 	return v, true
 }
 
-func parseJudgment(data []byte) (*judgment, int, bool) {
-	offset := 0
-	depth, ok := readU32(data, &offset)
-	if !ok {
-		return nil, 0, false
-	}
-	count, ok := readU32(data, &offset)
-	if !ok || count > maxContextSize {
-		return nil, 0, false
-	}
-	context := make([]*formula, 0, count)
-	for n := uint32(0); n < count; n++ {
-		f, used, found := parseFormula(data[offset:], depth, 1)
-		if !found {
-			return nil, 0, false
-		}
-		offset += used
-		context = append(context, f)
-	}
-	conclusion, used, found := parseFormula(data[offset:], depth, 1)
-	if !found {
-		return nil, 0, false
-	}
-	offset += used
-	return &judgment{depth: depth, assumptions: context, conclusion: conclusion}, offset, true
+type judgmentScan struct {
+	depth    uint32
+	count    uint32
+	firstEnd int
+	used     int
 }
 
-func scanJudgment(data []byte) (int, bool) {
+func borrowBareJudgment(data []byte, scan judgmentScan) (extendedJudgment, bool) {
+	offset := 8
+	context := newFormulaContext(scan.count)
+	if scan.count > 0 {
+		context.add(data[offset:scan.firstEnd:scan.firstEnd])
+		offset = scan.firstEnd
+		for n := uint32(1); n < scan.count; n++ {
+			used, found := scanFormula(data[offset:], scan.depth, 1)
+			if !found {
+				return extendedJudgment{}, false
+			}
+			context.add(data[offset : offset+used : offset+used])
+			offset += used
+		}
+	}
+	return extendedJudgment{
+		depth:      scan.depth,
+		context:    context,
+		conclusion: data[offset:scan.used:scan.used],
+	}, true
+}
+
+func scanJudgment(data []byte) (judgmentScan, bool) {
+	var scan judgmentScan
 	offset := 0
 	depth, ok := readU32(data, &offset)
 	if !ok {
-		return 0, false
+		return scan, false
 	}
 	count, ok := readU32(data, &offset)
 	if !ok || count > maxContextSize {
-		return 0, false
+		return scan, false
 	}
 	for n := uint32(0); n < count; n++ {
 		used, found := scanFormula(data[offset:], depth, 1)
 		if !found {
-			return 0, false
+			return scan, false
 		}
 		offset += used
 		if offset > maxJudgmentBytes {
-			return 0, false
+			return scan, false
+		}
+		if n == 0 {
+			scan.firstEnd = offset
 		}
 	}
 	used, found := scanFormula(data[offset:], depth, 1)
 	if !found {
-		return 0, false
+		return scan, false
 	}
-	return offset + used, true
+	scan.depth = depth
+	scan.count = count
+	scan.used = offset + used
+	return scan, true
 }
 
 func checkProof(data []byte) ([]byte, bool) {
@@ -427,7 +430,7 @@ func checkProof(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	claim := payload[:claimN]
-	claimFormula, claimUsed, ok := parseFormula(claim, 0, 1)
+	claimUsed, ok := scanFormula(claim, 0, 1)
 	if !ok || claimUsed != len(claim) {
 		return nil, false
 	}
@@ -436,8 +439,8 @@ func checkProof(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	rest := payload[claimN+4:]
-	steps := make([]*judgment, 0, count)
-	extendedSteps := make([]*extendedJudgment, 0, count)
+	extendedSteps := make([]extendedJudgment, 0, count)
+	noObjects := map[[32]byte]bool{}
 	tapeJudgmentBytes := 0
 	for remaining := count; remaining > 0; remaining-- {
 		rule, body, used, found := node(rest)
@@ -445,32 +448,29 @@ func checkProof(data []byte) ([]byte, bool) {
 			return nil, false
 		}
 		rest = rest[used:]
-		judgmentBytes, found := scanJudgment(body)
-		if !found || judgmentBytes > maxJudgmentBytes {
+		scan, found := scanJudgment(body)
+		if !found || scan.used > maxJudgmentBytes {
 			return nil, false
 		}
-		tapeJudgmentBytes += judgmentBytes
+		tapeJudgmentBytes += scan.used
 		if tapeJudgmentBytes > maxTapeJudgmentBytes {
 			return nil, false
 		}
-		j, offset, found := parseJudgment(body)
-		if !found || offset != judgmentBytes {
+		extended, found := borrowBareJudgment(body, scan)
+		if !found {
 			return nil, false
 		}
-		extended := &extendedJudgment{depth: j.depth, conclusion: encodeFormula(j.conclusion)}
-		for _, assumption := range j.assumptions {
-			extended.context = append(extended.context, encodeFormula(assumption))
-		}
+		offset := scan.used
 		switch rule {
 		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14:
 			var valid bool
-			offset, valid = validatePrimitiveRule(rule, body, offset, extended, extendedSteps, map[[32]byte]bool{})
+			offset, valid = validatePrimitiveRule(rule, body, offset, &extended, extendedSteps, noObjects)
 			if !valid {
 				return nil, false
 			}
 		case 15, 16, 17, 18, 19, 20, 21:
-			expected := zfAxioms()[int(rule-15)]
-			if offset != len(body) || j.depth != 0 || len(j.assumptions) != 0 || !sameFormula(j.conclusion, expected) {
+			expected := encodeFormula(zfAxioms()[int(rule-15)])
+			if offset != len(body) || extended.depth != 0 || extended.context.len() != 0 || !bytes.Equal(extended.conclusion, expected) {
 				return nil, false
 			}
 		case 22, 23:
@@ -496,7 +496,7 @@ func checkProof(data []byte) ([]byte, bool) {
 			} else {
 				expected, ok = replacementInstance(template, parameters)
 			}
-			if !ok || offset != len(body) || j.depth != 0 || len(j.assumptions) != 0 || !sameFormula(j.conclusion, expected) {
+			if !ok || offset != len(body) || extended.depth != 0 || extended.context.len() != 0 || !bytes.Equal(extended.conclusion, encodeFormula(expected)) {
 				return nil, false
 			}
 		default:
@@ -506,10 +506,9 @@ func checkProof(data []byte) ([]byte, bool) {
 			return nil, false
 		}
 		extendedSteps = append(extendedSteps, extended)
-		steps = append(steps, j)
 	}
-	last := steps[len(steps)-1]
-	if len(rest) != 0 || last.depth != 0 || len(last.assumptions) != 0 || !sameFormula(last.conclusion, claimFormula) {
+	last := extendedSteps[len(extendedSteps)-1]
+	if len(rest) != 0 || last.depth != 0 || last.context.len() != 0 || !bytes.Equal(last.conclusion, claim) {
 		return nil, false
 	}
 	return claim, true
@@ -761,8 +760,81 @@ func sameRefs(a, b []corpusRef) bool {
 
 type extendedJudgment struct {
 	depth      uint32
-	context    [][]byte
+	context    formulaContext
 	conclusion []byte
+}
+
+type formulaContext struct {
+	first []byte
+	rest  [][]byte
+}
+
+func newFormulaContext(count uint32) formulaContext {
+	context := formulaContext{}
+	if count > 1 {
+		context.rest = make([][]byte, 0, count-1)
+	}
+	return context
+}
+
+func (context *formulaContext) add(formula []byte) {
+	if context.first == nil {
+		context.first = formula
+	} else {
+		context.rest = append(context.rest, formula)
+	}
+}
+
+func (context formulaContext) len() int {
+	if context.first == nil {
+		return 0
+	}
+	return 1 + len(context.rest)
+}
+
+func (context formulaContext) get(index int) ([]byte, bool) {
+	if index == 0 && context.first != nil {
+		return context.first, true
+	}
+	if index > 0 && index-1 < len(context.rest) {
+		return context.rest[index-1], true
+	}
+	return nil, false
+}
+
+func (context formulaContext) slice() [][]byte {
+	formulas := make([][]byte, 0, context.len())
+	if context.first != nil {
+		formulas = append(formulas, context.first)
+	}
+	return append(formulas, context.rest...)
+}
+
+func (context formulaContext) matches(formulas [][]byte) bool {
+	if context.len() != len(formulas) {
+		return false
+	}
+	for index, formula := range formulas {
+		stored, _ := context.get(index)
+		if !bytes.Equal(stored, formula) {
+			return false
+		}
+	}
+	return true
+}
+
+func (context formulaContext) equal(other formulaContext) bool {
+	if context.len() != other.len() {
+		return false
+	}
+	for index := 0; index < context.len(); index++ {
+		left, _ := context.get(index)
+		right, _ := other.get(index)
+		if !bytes.Equal(left, right) {
+			return false
+		}
+	}
+	return true
 }
 
 func cloneBytes(data []byte) []byte { return append([]byte{}, data...) }
@@ -926,7 +998,7 @@ func extendedBinaryFormula(formula []byte, wanted byte) ([]byte, []byte, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	return cloneBytes(p[:first]), cloneBytes(p[first:]), true
+	return p[:first:first], p[first:len(p):len(p)], true
 }
 
 func extendedForallBody(formula []byte) ([]byte, bool) {
@@ -934,87 +1006,81 @@ func extendedForallBody(formula []byte) ([]byte, bool) {
 	if !ok || tag != 6 || used != len(formula) {
 		return nil, false
 	}
-	return cloneBytes(p), true
+	return p[:len(p):len(p)], true
 }
 
 func sameExtendedFrame(a, b *extendedJudgment) bool {
-	if a.depth != b.depth || len(a.context) != len(b.context) {
-		return false
-	}
-	for i := range a.context {
-		if !bytes.Equal(a.context[i], b.context[i]) {
-			return false
-		}
-	}
-	return true
+	return a.depth == b.depth && a.context.equal(b.context)
 }
 
-func scanExtendedJudgment(data []byte) (int, bool) {
+func scanExtendedJudgment(data []byte) (judgmentScan, bool) {
+	var scan judgmentScan
 	offset := 0
 	depth, ok := readU32(data, &offset)
 	if !ok {
-		return 0, false
+		return scan, false
 	}
 	count, ok := readU32(data, &offset)
 	if !ok || count > maxContextSize {
-		return 0, false
+		return scan, false
 	}
 	for n := uint32(0); n < count; n++ {
 		size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
 		if !ok {
-			return 0, false
+			return scan, false
 		}
 		offset += size
 		if offset > maxJudgmentBytes {
-			return 0, false
+			return scan, false
+		}
+		if n == 0 {
+			scan.firstEnd = offset
 		}
 	}
 	size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
 	if !ok {
-		return 0, false
+		return scan, false
 	}
-	return offset + size, true
+	scan.depth = depth
+	scan.count = count
+	scan.used = offset + size
+	return scan, true
 }
 
-func parseExtendedJudgment(data []byte) (*extendedJudgment, int, bool) {
-	offset := 0
-	depth, ok := readU32(data, &offset)
-	if !ok {
-		return nil, 0, false
-	}
-	count, ok := readU32(data, &offset)
-	if !ok || count > maxContextSize {
-		return nil, 0, false
-	}
-	context := make([][]byte, 0, count)
-	for n := uint32(0); n < count; n++ {
-		size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
-		if !ok {
-			return nil, 0, false
+func borrowExtendedJudgment(data []byte, scan judgmentScan) (extendedJudgment, bool) {
+	offset := 8
+	context := newFormulaContext(scan.count)
+	if scan.count > 0 {
+		context.add(data[offset:scan.firstEnd:scan.firstEnd])
+		offset = scan.firstEnd
+		for n := uint32(1); n < scan.count; n++ {
+			size, ok := scanExtendedFormulaLen(data[offset:], scan.depth, 1)
+			if !ok {
+				return extendedJudgment{}, false
+			}
+			context.add(data[offset : offset+size : offset+size])
+			offset += size
 		}
-		context = append(context, append([]byte{}, data[offset:offset+size]...))
-		offset += size
 	}
-	size, ok := scanExtendedFormulaLen(data[offset:], depth, 1)
-	if !ok {
-		return nil, 0, false
-	}
-	conclusion := append([]byte{}, data[offset:offset+size]...)
-	offset += size
-	return &extendedJudgment{depth, context, conclusion}, offset, true
+	return extendedJudgment{
+		depth:      scan.depth,
+		context:    context,
+		conclusion: data[offset:scan.used:scan.used],
+	}, true
 }
 
-func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, steps []*extendedJudgment, declaredObjects map[[32]byte]bool) (int, bool) {
+func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, steps []extendedJudgment, declaredObjects map[[32]byte]bool) (int, bool) {
 	prior := func(index uint32) (*extendedJudgment, bool) {
 		if uint64(index) >= uint64(len(steps)) {
 			return nil, false
 		}
-		return steps[index], true
+		return &steps[index], true
 	}
 	switch rule {
 	case 1:
 		index, ok := readU32(body, &at)
-		if !ok || index >= uint32(len(j.context)) || !bytes.Equal(j.context[index], j.conclusion) {
+		assumption, found := j.context.get(int(index))
+		if !ok || !found || !bytes.Equal(assumption, j.conclusion) {
 			return 0, false
 		}
 	case 2:
@@ -1027,14 +1093,14 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 			return 0, false
 		}
 		insertion, ok := readU32(body, &at)
-		if !ok || insertion > uint32(len(premise.context)) {
+		if !ok || insertion > uint32(premise.context.len()) {
 			return 0, false
 		}
 		size, ok := scanExtendedFormulaLen(body[at:], j.depth, 1)
 		if !ok {
 			return 0, false
 		}
-		inserted := cloneBytes(body[at : at+size])
+		inserted := body[at : at+size : at+size]
 		at += size
 		insertedObjects := map[[32]byte]bool{}
 		scanned, ok := scanExtendedFormula(inserted, j.depth, 1, insertedObjects)
@@ -1046,17 +1112,13 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 				return 0, false
 			}
 		}
-		expected := make([][]byte, 0, len(premise.context)+1)
-		expected = append(expected, premise.context[:insertion]...)
+		premiseContext := premise.context.slice()
+		expected := make([][]byte, 0, premise.context.len()+1)
+		expected = append(expected, premiseContext[:insertion]...)
 		expected = append(expected, inserted)
-		expected = append(expected, premise.context[insertion:]...)
-		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
+		expected = append(expected, premiseContext[insertion:]...)
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || !j.context.matches(expected) {
 			return 0, false
-		}
-		for i := range expected {
-			if !bytes.Equal(expected[i], j.context[i]) {
-				return 0, false
-			}
 		}
 	case 3:
 		premiseIndex, ok := readU32(body, &at)
@@ -1068,20 +1130,16 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 			return 0, false
 		}
 		index, ok := readU32(body, &at)
-		if !ok || index >= uint32(len(j.context)) {
+		if !ok || index >= uint32(j.context.len()) {
 			return 0, false
 		}
-		expected := make([][]byte, 0, len(j.context)+1)
-		expected = append(expected, j.context[:index+1]...)
-		expected = append(expected, j.context[index])
-		expected = append(expected, j.context[index+1:]...)
-		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(premise.context) {
+		current := j.context.slice()
+		expected := make([][]byte, 0, j.context.len()+1)
+		expected = append(expected, current[:index+1]...)
+		expected = append(expected, current[index])
+		expected = append(expected, current[index+1:]...)
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || !premise.context.matches(expected) {
 			return 0, false
-		}
-		for i := range expected {
-			if !bytes.Equal(expected[i], premise.context[i]) {
-				return 0, false
-			}
 		}
 	case 4:
 		premiseIndex, ok := readU32(body, &at)
@@ -1093,18 +1151,13 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 			return 0, false
 		}
 		index, ok := readU32(body, &at)
-		if !ok || uint64(index)+1 >= uint64(len(premise.context)) {
+		if !ok || uint64(index)+1 >= uint64(premise.context.len()) {
 			return 0, false
 		}
-		expected := append([][]byte{}, premise.context...)
+		expected := premise.context.slice()
 		expected[index], expected[index+1] = expected[index+1], expected[index]
-		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || len(expected) != len(j.context) {
+		if premise.depth != j.depth || !bytes.Equal(premise.conclusion, j.conclusion) || !j.context.matches(expected) {
 			return 0, false
-		}
-		for i := range expected {
-			if !bytes.Equal(expected[i], j.context[i]) {
-				return 0, false
-			}
 		}
 	case 5:
 		premiseIndex, ok := readU32(body, &at)
@@ -1128,15 +1181,18 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 		if !ok {
 			return 0, false
 		}
-		if premise.depth != j.depth || len(premise.context) != len(j.context)+1 || !bytes.Equal(premise.conclusion, consequent) {
+		if premise.depth != j.depth || premise.context.len() != j.context.len()+1 || !bytes.Equal(premise.conclusion, consequent) {
 			return 0, false
 		}
-		for i := range j.context {
-			if !bytes.Equal(premise.context[i], j.context[i]) {
+		for i := 0; i < j.context.len(); i++ {
+			premiseFormula, _ := premise.context.get(i)
+			judgmentFormula, _ := j.context.get(i)
+			if !bytes.Equal(premiseFormula, judgmentFormula) {
 				return 0, false
 			}
 		}
-		if !bytes.Equal(premise.context[len(j.context)], antecedent) {
+		last, _ := premise.context.get(j.context.len())
+		if !bytes.Equal(last, antecedent) {
 			return 0, false
 		}
 	case 7:
@@ -1194,12 +1250,14 @@ func validatePrimitiveRule(rule byte, body []byte, at int, j *extendedJudgment, 
 		if !ok {
 			return 0, false
 		}
-		if premise.depth != j.depth+1 || len(premise.context) != len(j.context) || !bytes.Equal(premise.conclusion, forallBody) {
+		if premise.depth != j.depth+1 || premise.context.len() != j.context.len() || !bytes.Equal(premise.conclusion, forallBody) {
 			return 0, false
 		}
-		for i, formula := range j.context {
+		for i := 0; i < j.context.len(); i++ {
+			formula, _ := j.context.get(i)
 			lifted, ok := liftExtendedFormula(formula, 1, 0)
-			if !ok || !bytes.Equal(lifted, premise.context[i]) {
+			premiseFormula, _ := premise.context.get(i)
+			if !ok || !bytes.Equal(lifted, premiseFormula) {
 				return 0, false
 			}
 		}
@@ -1366,31 +1424,38 @@ func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]
 	}
 	total := 0
 	usedClaims := map[[32]byte]bool{}
-	steps := make([]*extendedJudgment, 0, count)
+	objects := map[[32]byte]bool{}
+	steps := make([]extendedJudgment, 0, count)
 	for n := uint32(0); n < count; n++ {
 		rule, body, stepUsed, ok := node(p[offset:])
 		if !ok {
 			return nil, false
 		}
 		offset += stepUsed
-		prefix, ok := scanExtendedJudgment(body)
-		if !ok || prefix > maxJudgmentBytes {
+		scan, ok := scanExtendedJudgment(body)
+		if !ok || scan.used > maxJudgmentBytes {
 			return nil, false
 		}
-		if total > maxTapeJudgmentBytes-prefix {
+		if total > maxTapeJudgmentBytes-scan.used {
 			return nil, false
 		}
-		total += prefix
-		j, at, ok := parseExtendedJudgment(body)
-		if !ok || at != prefix {
+		total += scan.used
+		j, ok := borrowExtendedJudgment(body, scan)
+		if !ok {
 			return nil, false
 		}
-		objects := map[[32]byte]bool{}
-		for _, f := range append(append([][]byte{}, j.context...), j.conclusion) {
+		at := scan.used
+		clear(objects)
+		for index := 0; index < j.context.len(); index++ {
+			f, _ := j.context.get(index)
 			size, ok := scanExtendedFormula(f, j.depth, 1, objects)
 			if !ok || size != len(f) {
 				return nil, false
 			}
+		}
+		size, ok := scanExtendedFormula(j.conclusion, j.depth, 1, objects)
+		if !ok || size != len(j.conclusion) {
+			return nil, false
 		}
 		for id := range objects {
 			if !declaredObjects[id] {
@@ -1400,12 +1465,12 @@ func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]
 		switch rule {
 		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14:
 			var valid bool
-			at, valid = validatePrimitiveRule(rule, body, at, j, steps, declaredObjects)
+			at, valid = validatePrimitiveRule(rule, body, at, &j, steps, declaredObjects)
 			if !valid {
 				return nil, false
 			}
 		case 24:
-			if j.depth != 0 || len(j.context) != 0 {
+			if j.depth != 0 || j.context.len() != 0 {
 				return nil, false
 			}
 			id, ok := readID(body, &at)
@@ -1427,9 +1492,9 @@ func checkCorpusProof(proof []byte, entries []corpusEntry, indexes map[[32]byte]
 	}
 	var final *extendedJudgment
 	if len(steps) != 0 {
-		final = steps[len(steps)-1]
+		final = &steps[len(steps)-1]
 	}
-	if offset != len(p) || final == nil || final.depth != 0 || len(final.context) != 0 || !bytes.Equal(final.conclusion, claimFormula) || !sameIDSet(usedClaims, declaredClaims) {
+	if offset != len(p) || final == nil || final.depth != 0 || final.context.len() != 0 || !bytes.Equal(final.conclusion, claimFormula) || !sameIDSet(usedClaims, declaredClaims) {
 		return nil, false
 	}
 	claimObjects := map[[32]byte]bool{}
@@ -2030,16 +2095,41 @@ func wrapNode(tag byte, p []byte) []byte {
 	binary.BigEndian.PutUint32(out[1:5], uint32(len(p)))
 	return append(out, p...)
 }
+
+func admittedBareClaim(request []byte) ([]byte, bool) {
+	if len(request) < 11 || len(request) > maxProofBytes ||
+		!bytes.Equal(request[:7], []byte{'W', 'R', 'P', 'F', 0, 1, 1}) ||
+		int(binary.BigEndian.Uint32(request[7:11])) != len(request)-11 {
+		return nil, false
+	}
+	payload := request[11:]
+	_, _, claimLen, ok := node(payload)
+	if !ok || len(payload) < claimLen+4 {
+		return nil, false
+	}
+	claim := payload[:claimLen]
+	_, used, ok := parseFormula(claim, 0, 1)
+	if !ok || used != len(claim) {
+		return nil, false
+	}
+	count := binary.BigEndian.Uint32(payload[claimLen : claimLen+4])
+	return claim, count > 0 && count <= maxTapeLength
+}
+
+func reusableBareContent(formula []byte) ([32]byte, []byte) {
+	p := make([]byte, 4)
+	p = append(p, formula...)
+	content := wrapNode(0x30, p)
+	return sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), content...)), content
+}
+
 func reusableBare(request []byte) ([32]byte, []byte, []byte, bool) {
 	var zero [32]byte
 	formula, ok := checkProof(request)
 	if !ok {
 		return zero, nil, nil, false
 	}
-	p := make([]byte, 4)
-	p = append(p, formula...)
-	content := wrapNode(0x30, p)
-	id := sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), content...))
+	id, content := reusableBareContent(formula)
 	record := append(append([]byte{}, content...), wrapNode(0x33, request)...)
 	return id, content, record, true
 }
@@ -2402,7 +2492,11 @@ func validateCandidateStore(view string, request []byte, entries []journalEntry)
 			return zero, zero, nil, nil, nil, 0, false
 		}
 		kind, children, formula, used, ok := parseContentNode(content)
-		if !ok || used != len(content) || kind != d.kind {
+		domain := "WRELA-CLAIM-ID-V1"
+		if d.kind == 2 {
+			domain = "WRELA-FORMAL-OBJECT-ID-V1"
+		}
+		if !ok || used != len(content) || kind != d.kind || sha256.Sum256(append(append([]byte(domain), 0), content...)) != d.id {
 			return zero, zero, nil, nil, nil, 0, false
 		}
 		indexes[d.id] = len(corpusEntries)
@@ -2675,10 +2769,10 @@ func authDependency(view string, id [32]byte, root [32]byte, count uint64) bool 
 		return true
 	}
 	nodeBytes, nodeOK := readRegularFile(filepath.Join(view, "nodes", fmt.Sprintf("%x", claim)), maxProofBytes)
-	if nodeOK && sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != claim {
+	if !nodeOK || sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), nodeBytes...)) != claim {
 		return false
 	}
-	if nodeOK && len(nodeBytes) > 0 && nodeBytes[0] == 0x30 {
+	if len(nodeBytes) > 0 && nodeBytes[0] == 0x30 {
 		_, deps, _, _, ok := parseContentNode(nodeBytes)
 		if ok {
 			for _, d := range deps {
@@ -2688,15 +2782,17 @@ func authDependency(view string, id [32]byte, root [32]byte, count uint64) bool 
 			}
 		}
 	}
-	p, proofOK := readRegularFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", proof)), maxProofBytes)
-	if proofOK && sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), p...)) != proof {
+	admittedRequest := record[68:]
+	formula, ok := admittedBareClaim(admittedRequest)
+	if !ok || sha256.Sum256(append([]byte("WRELA-CLAIM-ID-V1\x00"), formula...)) != claim || !bytes.Equal(nodeBytes, formula) {
 		return false
 	}
-	if proofOK && bytes.HasPrefix(p, []byte{'W', 'R', 'P', 'F'}) {
-		derived, _, _, ok := reusableBare(p)
-		return ok && derived == id
+	p, proofOK := readRegularFile(filepath.Join(view, "proofs", fmt.Sprintf("%x", proof)), maxProofBytes)
+	if !proofOK || !bytes.Equal(p, admittedRequest) || sha256.Sum256(append([]byte("WRELA-PROOF-ID-V1\x00"), p...)) != proof {
+		return false
 	}
-	return false
+	derived, _ := reusableBareContent(formula)
+	return derived == id
 }
 func validateCandidateWarm(view string, request []byte, ordinal uint64, expected string) ([32]byte, [32]byte, int, bool) {
 	var zero [32]byte

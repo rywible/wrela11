@@ -1,0 +1,3 @@
+# Publish the official corpus through a Tigris CAS head
+
+The official Formal Corpus will be served by a private Fly.io application backed only by a private, snapshot-enabled Tigris bucket: canonical content, journal generations, Checker views, and commit manifests are immutable, and one mutable official head is replaced with an ETag-guarded compare-and-swap after both Required Checkers agree. This keeps publication linear and safe under concurrent authors without paying for a coordination database; losing writers recheck against the new head, while local corpus clones, offline admission, signed heads, and rollback detection remain outside the first milestone.

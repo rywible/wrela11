@@ -9,7 +9,7 @@ REQUIRED_CLASSES = {
     "accept-wrpf", "accept-wrfm", "accept-wrci", "reject-wrpi",
     "accept-terms-formulas", "accept-rules-01-14", "accept-rules-15-23",
     "accept-corpus-rules-01-14", "paired-rule-modes", "accept-rule-24", "accept-corpus-nodes", "reject-invocation",
-    "reject-resource", "reject-canonical", "reject-scope", "reject-derivation",
+    "accept-resource-boundaries", "reject-resource", "reject-canonical", "reject-scope", "reject-derivation",
     "reject-foundation", "reject-dependency", "reject-prior-state",
     "reject-process", "persistent-authority", "journal-boundaries",
     "state-boundaries", "canonical-ordinals", "success-responses",

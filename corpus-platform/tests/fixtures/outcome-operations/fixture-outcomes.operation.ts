@@ -1,10 +1,21 @@
 import type { OperationDefinition } from "@wrela/corpus-platform";
 
 interface FixtureOutcomeInput {
-  readonly behavior: "domain_diagnostic" | "throw";
+  readonly behavior: "domain_diagnostic" | "throw" | "guard_throw";
 }
 
 function accepts(input: unknown): input is FixtureOutcomeInput {
+  if (
+    typeof input === "object" &&
+    input !== null &&
+    "behavior" in input &&
+    input.behavior === "guard_throw"
+  ) {
+    throw new Error(
+      "SECRET_GUARD_FAILURE token=do-not-leak path=/private/corpus/guard",
+    );
+  }
+
   return (
     typeof input === "object" &&
     input !== null &&
@@ -23,7 +34,7 @@ export const operation: OperationDefinition<FixtureOutcomeInput> = {
     properties: {
       behavior: {
         type: "string",
-        enum: ["domain_diagnostic", "throw"],
+        enum: ["domain_diagnostic", "throw", "guard_throw"],
       },
     },
     required: ["behavior"],

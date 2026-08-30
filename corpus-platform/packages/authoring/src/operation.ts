@@ -200,7 +200,34 @@ export function createOperationService(
         );
       }
 
-      if (!("input" in request) || !definition.accepts(request.input)) {
+      if (!("input" in request)) {
+        return diagnostic(
+          state,
+          operation,
+          "invalid_operation_input",
+          "request_validation",
+          ["input"],
+          "The operation input does not match its public contract.",
+          { expected: `${operation} input`, actual: request.input },
+        );
+      }
+
+      let acceptsInput: boolean;
+
+      try {
+        acceptsInput = definition.accepts(request.input);
+      } catch {
+        return diagnostic(
+          state,
+          operation,
+          "operation_failed",
+          "operation_execution",
+          [],
+          "The operation could not be completed.",
+        );
+      }
+
+      if (!acceptsInput) {
         return diagnostic(
           state,
           operation,

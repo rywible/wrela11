@@ -161,3 +161,90 @@ test("contributed domain diagnostics and thrown failures remain structured acros
     })),
   );
 });
+
+test("a throwing contributed input guard is contained across public surfaces", async (context) => {
+  const operations = await createFixtureCorpusOperations({
+    additionalOperationDirectories: [
+      new URL("./fixtures/outcome-operations/", import.meta.url),
+    ],
+  });
+  const server = createCorpusHttpServer(operations);
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(() => server.close());
+  const address = server.address() as AddressInfo;
+  const tool = createLiteralMcpTools(operations).find(
+    ({ name }) => name === "fixture_outcome",
+  );
+  assert.ok(tool);
+
+  const input = { behavior: "guard_throw" };
+  const request = {
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_outcome",
+    input,
+  };
+  const httpRequest = fetch(
+    `http://127.0.0.1:${address.port}/operations/fixture_outcome`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+        input,
+      }),
+    },
+  ).then(async (response) => ({
+    status: response.status,
+    body: await response.json(),
+  }));
+  const settled = await Promise.allSettled([
+    operations.invoke(request),
+    runJsonCli(operations, JSON.stringify(request)),
+    httpRequest,
+    tool.invoke({
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      input,
+    }),
+  ]);
+
+  assert.deepEqual(
+    settled.map(({ status }) => status),
+    ["fulfilled", "fulfilled", "fulfilled", "fulfilled"],
+  );
+  const [core, cli, http, mcp] = settled.map((result) => {
+    assert.equal(result.status, "fulfilled");
+    return result.value;
+  });
+  const expected = {
+    authoringProtocolVersion: "1.0",
+    operation: "fixture_outcome",
+    outcome: {
+      kind: "diagnostic",
+      code: "operation_failed",
+    },
+    stage: "operation_execution",
+    observedCorpusRoot:
+      "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    diagnostic: {
+      path: [],
+      explanation: "The operation could not be completed.",
+    },
+  };
+
+  assert.deepEqual(core, expected);
+  assert.deepEqual(cli, {
+    exitCode: 1,
+    stdout: `${JSON.stringify(expected)}\n`,
+    stderr: "",
+  });
+  assert.deepEqual(http, { status: 500, body: expected });
+  assert.deepEqual(mcp, {
+    structuredContent: expected,
+    content: [{ type: "text", text: JSON.stringify(expected) }],
+  });
+  assert.equal(
+    JSON.stringify({ core, cli, http, mcp }).includes("SECRET_GUARD_FAILURE"),
+    false,
+  );
+});

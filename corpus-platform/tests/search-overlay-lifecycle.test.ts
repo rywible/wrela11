@@ -10,10 +10,17 @@ import {
   type SearchOverlaySource,
 } from "@wrela/corpus-platform";
 
+const OFFICIAL_CORPUS_ROOT =
+  "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
 const EMPTY_CORPUS_ROOT =
   "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FIXTURE_INDEX_GENERATION =
-  "sha256:2b1a51e29fa4524f352c4eb4d46fd35facad7cdba65f4523836e6d5026e981a4";
+  "sha256:fb4bfa66bdec212282c277c0b91dbf0da68ba9ca847e3d0afcc5fae7c9a64c1e";
+const EMPTY_SET = {
+  kind: "derived_object",
+  identity:
+    "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032",
+} as const;
 const SUCCESSOR = {
   kind: "derived_object",
   identity:
@@ -33,10 +40,10 @@ test("deleting the active index makes search unavailable without changing exact 
   const operations = await createFixtureCorpusOperations({
     searchOverlay: fixture.overlay,
   });
-  const beforeFormal = await fixture.source.inspectExact(SUCCESSOR);
+  const beforeFormal = await fixture.source.inspectExact(EMPTY_SET);
   const beforeName = await fixture.source.resolveExactName(
-    "public",
-    "wrela11/nat/successor",
+    { kind: "public" },
+    "fixture/unbound-empty-set",
   );
 
   const available = await operations.invoke(request("corpus_index_status"));
@@ -69,21 +76,22 @@ test("deleting the active index makes search unavailable without changing exact 
   assert.deepEqual(availableResult, {
     availability: "available",
     currentSource: {
-      corpusRoot: EMPTY_CORPUS_ROOT,
-      catalogRevision: 3,
+      corpusRoot: OFFICIAL_CORPUS_ROOT,
+      catalogRevision: 0,
       searchOverlaySchema: "1",
     },
     activeIndex: {
       indexGeneration: availableResult.activeIndex.indexGeneration,
       contentDigest: availableResult.activeIndex.indexGeneration,
-      sourceCorpusRoot: EMPTY_CORPUS_ROOT,
-      catalogRevision: 3,
+      sourceCorpusRoot: OFFICIAL_CORPUS_ROOT,
+      catalogRevision: 0,
       searchOverlaySchema: "1",
       buildConfiguration: {
         maxDocuments: 1_000,
         maxCatalogBindings: 32_000,
         maxBindingsPerDocument: 32,
         maxIdentityBytes: 256,
+        maxProjectIdentityBytes: 256,
         maxCatalogKeyBytes: 512,
         maxDisplayLabelBytes: 512,
         maxSourceBytesPerDocument: 16_384,
@@ -94,7 +102,7 @@ test("deleting the active index makes search unavailable without changing exact 
         maxCursorBytes: 1_024,
         maxPageSize: 50,
       },
-      documentCount: 3,
+      documentCount: 5,
     },
   });
 
@@ -103,14 +111,14 @@ test("deleting the active index makes search unavailable without changing exact 
   const search = await operations.invoke(
     request("corpus_search", {
       mode: "exact",
-      query: "wrela11/nat/successor",
+      query: EMPTY_SET.identity,
       limit: 10,
     }),
   );
-  const afterFormal = await fixture.source.inspectExact(SUCCESSOR);
+  const afterFormal = await fixture.source.inspectExact(EMPTY_SET);
   const afterName = await fixture.source.resolveExactName(
-    "public",
-    "wrela11/nat/successor",
+    { kind: "public" },
+    "fixture/unbound-empty-set",
   );
 
   assert.deepEqual(deleted, {
@@ -118,14 +126,14 @@ test("deleting the active index makes search unavailable without changing exact 
     operation: "corpus_delete_index",
     outcome: { kind: "success", code: "ok" },
     stage: "complete",
-    observedCorpusRoot: EMPTY_CORPUS_ROOT,
+    observedCorpusRoot: OFFICIAL_CORPUS_ROOT,
     result: {
       deletedIndexGeneration: availableResult.activeIndex.indexGeneration,
       index: {
         availability: "unavailable",
         currentSource: {
-          corpusRoot: EMPTY_CORPUS_ROOT,
-          catalogRevision: 3,
+          corpusRoot: OFFICIAL_CORPUS_ROOT,
+          catalogRevision: 0,
           searchOverlaySchema: "1",
         },
         activeIndex: null,
@@ -150,8 +158,8 @@ test("deleting the active index makes search unavailable without changing exact 
       unavailable: {
         availability: "unavailable",
         currentSource: {
-          corpusRoot: EMPTY_CORPUS_ROOT,
-          catalogRevision: 3,
+          corpusRoot: OFFICIAL_CORPUS_ROOT,
+          catalogRevision: 0,
           searchOverlaySchema: "1",
         },
         activeIndex: null,
@@ -159,24 +167,11 @@ test("deleting the active index makes search unavailable without changing exact 
       search: {
         outcome: { kind: "diagnostic", code: "index_unavailable" },
         stage: "search",
-        observedCorpusRoot: EMPTY_CORPUS_ROOT,
+        observedCorpusRoot: OFFICIAL_CORPUS_ROOT,
       },
       exactSourceReadsUnchanged: {
-        formal: [SUCCESSOR, SUCCESSOR],
-        name: [
-          {
-            scope: "public",
-            key: "wrela11/nat/successor",
-            displayLabel: "Natural number successor",
-            target: SUCCESSOR,
-          },
-          {
-            scope: "public",
-            key: "wrela11/nat/successor",
-            displayLabel: "Natural number successor",
-            target: SUCCESSOR,
-          },
-        ],
+        formal: [EMPTY_SET, EMPTY_SET],
+        name: [null, null],
       },
     },
   );
@@ -189,7 +184,7 @@ test("identical rebuilds publish byte-identical immutable content and restore qu
   });
   const query = request("corpus_search", {
     mode: "token",
-    query: "nat",
+    query: "claim",
     limit: 10,
   });
   const before = await operations.invoke(query);
@@ -244,12 +239,12 @@ test("identical rebuilds publish byte-identical immutable content and restore qu
       first: {
         indexGeneration: FIXTURE_INDEX_GENERATION,
         contentDigest: FIXTURE_INDEX_GENERATION,
-        contentByteLength: 2_108,
+        contentByteLength: 2_466,
       },
       second: {
         indexGeneration: FIXTURE_INDEX_GENERATION,
         contentDigest: FIXTURE_INDEX_GENERATION,
-        contentByteLength: 2_108,
+        contentByteLength: 2_466,
       },
     },
   );
@@ -274,7 +269,11 @@ test("identical rebuilds publish byte-identical immutable content and restore qu
         before: "result" in before ? before.result : before.outcome,
         after: "result" in before ? before.result : before.outcome,
       },
-      observedRoots: [EMPTY_CORPUS_ROOT, EMPTY_CORPUS_ROOT, EMPTY_CORPUS_ROOT],
+      observedRoots: [
+        OFFICIAL_CORPUS_ROOT,
+        OFFICIAL_CORPUS_ROOT,
+        OFFICIAL_CORPUS_ROOT,
+      ],
     },
   );
 });
@@ -314,7 +313,7 @@ test("rebuild fails closed when its deterministic source exceeds the document bo
     operation: "corpus_rebuild_index",
     outcome: { kind: "diagnostic", code: "search_source_out_of_bounds" },
     stage: "search_index_build",
-    observedCorpusRoot: EMPTY_CORPUS_ROOT,
+    observedCorpusRoot: OFFICIAL_CORPUS_ROOT,
     diagnostic: {
       path: ["formalRecords"],
       expected: "at most 1000 records",
@@ -334,7 +333,7 @@ test("rebuild fails closed when one search document exceeds its binding bound", 
         catalogRevision: 33,
         formalRecords: [target],
         catalogBindings: Array.from({ length: 33 }, (_, index) => ({
-          scope: "project" as const,
+          scope: { kind: "project" as const, project: "binding-bound" },
           key: `examples/nat/successor-${index.toString().padStart(2, "0")}`,
           target,
         })),
@@ -388,7 +387,7 @@ test("Regression Case: rebuild rejects an oversized source field before normaliz
         formalRecords: [SUCCESSOR],
         catalogBindings: [
           {
-            scope: "public" as const,
+            scope: { kind: "public" as const },
             key: "wrela11/nat/successor",
             displayLabel: oversizedLabel,
             target: SUCCESSOR,

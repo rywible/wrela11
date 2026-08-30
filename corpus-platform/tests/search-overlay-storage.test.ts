@@ -50,7 +50,7 @@ test("generation reads cannot mutate retained immutable content", async () => {
       firstByte: secondRead.contentBytes[0],
     },
     {
-      documentCount: 3,
+      documentCount: 5,
       firstByte: 0x7b,
     },
   );

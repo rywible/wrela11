@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 
-export type SearchTargetKind =
-  | "claim"
-  | "derived_object"
-  | "proof"
-  | "realization"
-  | "certification";
+import type { CatalogScope } from "./catalog.ts";
+import type { CorpusRecordKind } from "./corpus-record.ts";
 
-export type CatalogScope = "project" | "public";
+export type SearchTargetKind = Exclude<
+  CorpusRecordKind,
+  "certification_manifest"
+>;
 
 export interface SearchTarget {
   readonly kind: SearchTargetKind;
@@ -133,6 +132,7 @@ export interface SearchOverlayBuildConfiguration {
   readonly maxCatalogBindings: number;
   readonly maxBindingsPerDocument: number;
   readonly maxIdentityBytes: number;
+  readonly maxProjectIdentityBytes: number;
   readonly maxCatalogKeyBytes: number;
   readonly maxDisplayLabelBytes: number;
   readonly maxSourceBytesPerDocument: number;
@@ -150,6 +150,7 @@ export const SEARCH_OVERLAY_BUILD_CONFIGURATION: SearchOverlayBuildConfiguration
     maxCatalogBindings: 32_000,
     maxBindingsPerDocument: 32,
     maxIdentityBytes: 256,
+    maxProjectIdentityBytes: 256,
     maxCatalogKeyBytes: 512,
     maxDisplayLabelBytes: 512,
     maxSourceBytesPerDocument: 16_384,
@@ -284,6 +285,14 @@ function targetKey(target: SearchTarget): string {
   return `${target.kind}:${target.identity}`;
 }
 
+function scopeKey(scope: CatalogScope): string {
+  return scope.kind === "public" ? "public" : `project:${scope.project}`;
+}
+
+function catalogBindingKey(binding: SearchCatalogBinding): string {
+  return `${scopeKey(binding.scope)}\0${binding.key}`;
+}
+
 function boundedSourceStringBytes(
   value: string,
   path: readonly (string | number)[],
@@ -338,6 +347,15 @@ function validateSourceStringBounds(
       SEARCH_OVERLAY_BUILD_CONFIGURATION.maxCatalogKeyBytes,
       "catalog key",
     );
+    const projectIdentityBytes =
+      binding.scope.kind === "project"
+        ? boundedSourceStringBytes(
+            binding.scope.project,
+            ["catalogBindings", index, "scope", "project"],
+            SEARCH_OVERLAY_BUILD_CONFIGURATION.maxProjectIdentityBytes,
+            "project identity",
+          )
+        : 0;
     const displayLabelBytes =
       binding.displayLabel === undefined
         ? 0
@@ -350,6 +368,7 @@ function validateSourceStringBounds(
     const key = targetKey(binding.target);
     const documentBytes =
       (documentBytesByTarget.get(key) ?? targetIdentityBytes) +
+      projectIdentityBytes +
       keyBytes +
       displayLabelBytes;
     if (
@@ -367,7 +386,10 @@ function validateSourceStringBounds(
     }
     documentBytesByTarget.set(key, documentBytes);
     generationBytes +=
-      targetIdentityBytes + keyBytes + displayLabelBytes;
+      targetIdentityBytes +
+      projectIdentityBytes +
+      keyBytes +
+      displayLabelBytes;
     if (
       generationBytes >
       SEARCH_OVERLAY_BUILD_CONFIGURATION.maxSourceBytesPerGeneration
@@ -451,10 +473,14 @@ function decodeCursor(value: string): SearchCursor | null {
 }
 
 function bindingResult(binding: SearchCatalogBinding): SearchBindingResult {
+  const scope =
+    binding.scope.kind === "public"
+      ? { kind: "public" as const }
+      : { kind: "project" as const, project: binding.scope.project };
   return binding.displayLabel === undefined
-    ? { scope: binding.scope, key: binding.key }
+    ? { scope, key: binding.key }
     : {
-        scope: binding.scope,
+        scope,
         key: binding.key,
         displayLabel: binding.displayLabel,
       };
@@ -500,8 +526,7 @@ export function buildSearchIndexGeneration(
   const documents = snapshot.formalRecords.map((target) => {
     const bindings = [...(bindingsByTarget.get(targetKey(target)) ?? [])].sort(
       (left, right) =>
-        compareText(left.key, right.key) ||
-        compareText(left.scope, right.scope),
+        compareText(catalogBindingKey(left), catalogBindingKey(right)),
     );
     if (
       bindings.length >
@@ -568,7 +593,9 @@ export function buildSearchIndexGeneration(
       exactTerms,
       tokens,
       sortKey:
-        normalizedBindings[0]?.key ?? `${target.kind}:${target.identity}`,
+        bindings[0] === undefined
+          ? `${target.kind}:${target.identity}`
+          : catalogBindingKey(bindings[0]),
     } satisfies SearchIndexDocument;
   });
   documents.sort(

@@ -108,20 +108,20 @@ The fixture exposes `corpus_search`, `corpus_index_status`, `corpus_delete_index
   "operation": "corpus_search",
   "input": {
     "mode": "token",
-    "query": "nat successor",
+    "query": "claim",
     "limit": 10
   }
 }
 ```
 
-`exact` matches a complete schema-normalized identity, Name Binding key, or display label. `prefix` matches a prefix of one of those complete terms. Search Overlay schema 1 folds only ASCII `A` through `Z` to `a` through `z` and preserves every other UTF-16 code unit; it never delegates case conversion to the host Unicode table. `token` requires every schema-normalized ASCII alphanumeric token in the query to occur in the indexed identity, target kind, key, or display label. Results use one stable bytewise order derived from Name Binding key, target kind, and target identity; there is no score, embedding, external service, locale-sensitive collation, or nondeterministic ranking.
+`exact` matches a complete schema-normalized identity, Name Binding key, or display label. `prefix` matches a prefix of one of those complete terms. Search Overlay schema 1 folds only ASCII `A` through `Z` to `a` through `z` and preserves every other UTF-16 code unit; it never delegates case conversion to the host Unicode table. `token` requires every schema-normalized ASCII alphanumeric token in the query to occur in the indexed identity, target kind, key, or display label. Results use one stable schema-owned order derived from the complete Name Binding scope and key, target kind, and target identity. Project identifiers remain present in indexed bindings and search results, so equally named public or project bindings never collapse. There is no score, embedding, external service, locale-sensitive collation, or nondeterministic ranking.
 
 Each successful search identifies the active index generation, source Corpus Root, catalog revision, and Search Overlay schema. Pages report the requested limit, total and returned counts, and an optional opaque cursor. A cursor carries a fixed-size SHA-256 digest of the normalized query's canonical JSON string, plus the exact immutable generation, mode, and next offset. Every emitted cursor therefore remains inside the public cursor bound and cannot be replayed against another query or result set.
 
 The published synchronous bounds are part of the recorded build configuration:
 
 - 1,000 Formal Corpus records and 32,000 catalog bindings per build;
-- 256 UTF-8 bytes per identity and 512 each per catalog key or display label;
+- 256 UTF-8 bytes per formal identity or project identifier and 512 each per catalog key or display label;
 - 32 bindings, 16,384 pre-normalization source bytes, 128 tokens, and 64 UTF-8 bytes per token in one search document;
 - 4,194,304 pre-normalization source bytes in one generation;
 - 256 UTF-8 bytes per query, 1,024 UTF-8 bytes per cursor, and 50 results per page; and
@@ -129,11 +129,11 @@ The published synchronous bounds are part of the recorded build configuration:
 
 The builder enforces source-string and aggregate source-byte bounds before normalization or token extraction. Every generation is complete immutable JSON content derived only from its source snapshot, schema, and recorded configuration. Its SHA-256 content digest is also its generation identity. A rebuild reads its candidate head before capturing the source snapshot, uploads immutable content before publication, and swaps the search head conditionally; a conflict retries from a newly ordered head/source pair. The store verifies generation identity before retention. Rebuilding an unchanged source therefore produces byte-identical content and the same generation even though the mutable head revision advances.
 
-`corpus_delete_index` atomically clears only the active search-head pointer. General search then returns `index_unavailable`; `corpus_index_status` reports no active index. The `SearchOverlaySource` boundary owns durable exact `inspectExact` and `resolveExactName` reads separately, so deleting or rebuilding the projection cannot mutate or hide the Formal Corpus or catalog. Immutable generations left unreachable by a head change are safe for later disposal.
+`corpus_delete_index` atomically clears only the active search-head pointer. General search then returns `index_unavailable`; `corpus_index_status` reports no active index. The `SearchOverlaySource` boundary owns durable exact `inspectExact` and `resolveExactName` reads separately, so deleting or rebuilding the projection cannot mutate or hide the Formal Corpus or catalog. Fixture operation composition gives search, bind, and resolve the same catalog store: a rebuild captures one catalog revision and its complete current bindings, while exact resolution continues against that catalog after deletion. Immutable generations left unreachable by a head change are safe for later disposal.
 
 ## Deterministic fixture
 
-`FIXTURE_CORPUS_STATE` pins the approved Checker Contract ID and Foundation Root plus one reviewed official admission. The inspection fixture exposes that admission's exact formal identities as structured canonical content, includes the complete accepted WRCI replay request, and publishes a separately digest-addressed Certification Manifest record. Catalog target membership is projected only from the inspection snapshot whose generation and Corpus Root exactly match the official head; the non-native Certification Manifest publication record is not projected as a Formal Object. The fixture imports only reviewed identities, certification, and checkpoints; it does not reproduce a canonical encoder or Corpus Root calculation. The separate fixture catalog holds only immutable Name Binding history and its mutable head. The kernel manifest, Required Checker artifact digests, and Semantic Root remain explicit fixture identities, not a released kernel adoption or Wrela release endorsement. Runtime fixture use performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
+`FIXTURE_CORPUS_STATE` pins the approved Checker Contract ID and Foundation Root plus one reviewed official admission. The inspection fixture exposes that admission's exact formal identities as structured canonical content, includes the complete accepted WRCI replay request, and publishes a separately digest-addressed Certification Manifest record. Search projects only native Claim, Proof, and Derived Object records from the inspection snapshot whose generation and Corpus Root exactly match the official head. A Realization therefore remains its native Claim. The non-native Certification Manifest stays exactly inspectable publication metadata but is excluded from formal discovery. Catalog `formal_object` bindings map back to the native `derived_object` search target; every other exact catalog kind is preserved. The fixture imports only reviewed identities, certification, and checkpoints; it does not reproduce a canonical encoder or Corpus Root calculation. The separate fixture catalog holds only immutable Name Binding history and its mutable head. The kernel manifest, Required Checker artifact digests, and Semantic Root remain explicit fixture identities, not a released kernel adoption or Wrela release endorsement. Runtime fixture use performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
 
 The status and inspection operations use the deterministic formal fixture. The
 separate catalog fixture holds immutable Name Binding history behind a mutable

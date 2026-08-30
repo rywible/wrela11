@@ -155,12 +155,41 @@ function totals(
     : execution.code;
 }
 
+function withPublicName(
+  snapshot: SearchOverlaySourceSnapshot,
+  key: string,
+  catalogRevision: number,
+): SearchOverlaySourceSnapshot {
+  const target = snapshot.formalRecords.find(
+    (record) => record.kind === "derived_object",
+  );
+  if (target === undefined) {
+    throw new Error("atomicity fixture requires one derived object");
+  }
+  return {
+    ...snapshot,
+    catalogRevision,
+    catalogBindings: [
+      {
+        scope: { kind: "public" },
+        key,
+        displayLabel: "Atomic fixture object",
+        target,
+      },
+    ],
+  };
+}
+
 test(
   "readers see the old complete index until an immutable rebuilt generation is atomically published",
   { timeout: 2_000 },
   async () => {
     const fixtureSource = createFixtureSearchOverlaySource();
-    let snapshot = await fixtureSource.readSnapshot();
+    let snapshot = withPublicName(
+      await fixtureSource.readSnapshot(),
+      "fixture/old-object",
+      1,
+    );
     const source: SearchOverlaySource = {
       readSnapshot() {
         return snapshot;
@@ -176,19 +205,7 @@ test(
     const overlay = new SearchOverlay(source, store, "1");
     await overlay.rebuild();
     const oldHead = await store.readHead();
-    const successor = snapshot.catalogBindings.find(
-      ({ key }) => key === "wrela11/nat/successor",
-    );
-    assert.ok(successor);
-    snapshot = {
-      ...snapshot,
-      catalogRevision: 4,
-      catalogBindings: snapshot.catalogBindings.map((binding) =>
-        binding === successor
-          ? { ...binding, key: "wrela11/nat/next" }
-          : binding,
-      ),
-    } satisfies SearchOverlaySourceSnapshot;
+    snapshot = withPublicName(snapshot, "fixture/new-object", 2);
     const expectedNext = buildSearchIndexGeneration(snapshot, "1");
 
     const gate = store.pauseNextSwap();
@@ -201,12 +218,12 @@ test(
     const [oldDuring, newDuring] = await Promise.all([
       overlay.search({
         mode: "exact",
-        query: "wrela11/nat/successor",
+        query: "fixture/old-object",
         limit: 10,
       }),
       overlay.search({
         mode: "exact",
-        query: "wrela11/nat/next",
+        query: "fixture/new-object",
         limit: 10,
       }),
     ]);
@@ -215,12 +232,12 @@ test(
     const [oldAfter, newAfter] = await Promise.all([
       overlay.search({
         mode: "exact",
-        query: "wrela11/nat/successor",
+        query: "fixture/old-object",
         limit: 10,
       }),
       overlay.search({
         mode: "exact",
-        query: "wrela11/nat/next",
+        query: "fixture/new-object",
         limit: 10,
       }),
     ]);
@@ -272,20 +289,16 @@ test(
   { timeout: 2_000 },
   async () => {
     const fixtureSource = createFixtureSearchOverlaySource();
-    const oldSnapshot = await fixtureSource.readSnapshot();
-    const successor = oldSnapshot.catalogBindings.find(
-      ({ key }) => key === "wrela11/nat/successor",
+    const oldSnapshot = withPublicName(
+      await fixtureSource.readSnapshot(),
+      "fixture/old-object",
+      1,
     );
-    assert.ok(successor);
-    const newSnapshot: SearchOverlaySourceSnapshot = {
-      ...oldSnapshot,
-      catalogRevision: 4,
-      catalogBindings: oldSnapshot.catalogBindings.map((binding) =>
-        binding.key === successor.key
-          ? { ...binding, key: "wrela11/nat/next" }
-          : binding,
-      ),
-    };
+    const newSnapshot = withPublicName(
+      oldSnapshot,
+      "fixture/new-object",
+      2,
+    );
     const oldSource: SearchOverlaySource = {
       ...fixtureSource,
       readSnapshot() {
@@ -320,7 +333,7 @@ test(
     const finalStatus = await currentOverlay.status();
     const finalSearch = await currentOverlay.search({
       mode: "exact",
-      query: "wrela11/nat/next",
+      query: "fixture/new-object",
       limit: 10,
     });
 
@@ -335,7 +348,7 @@ test(
       {
         newerGeneration: currentRebuild.indexGeneration,
         activeGeneration: currentRebuild.indexGeneration,
-        activeCatalogRevision: 4,
+        activeCatalogRevision: 2,
         slowSnapshotReads: 2,
         newNameResults: 1,
       },
@@ -348,16 +361,16 @@ test(
   { timeout: 2_000 },
   async () => {
     const fixtureSource = createFixtureSearchOverlaySource();
-    const oldSnapshot = await fixtureSource.readSnapshot();
-    const newSnapshot: SearchOverlaySourceSnapshot = {
-      ...oldSnapshot,
-      catalogRevision: 4,
-      catalogBindings: oldSnapshot.catalogBindings.map((binding) =>
-        binding.key === "wrela11/nat/successor"
-          ? { ...binding, key: "wrela11/nat/next" }
-          : binding,
-      ),
-    };
+    const oldSnapshot = withPublicName(
+      await fixtureSource.readSnapshot(),
+      "fixture/old-object",
+      1,
+    );
+    const newSnapshot = withPublicName(
+      oldSnapshot,
+      "fixture/new-object",
+      2,
+    );
     let currentSnapshot = oldSnapshot;
     const mutableSource: SearchOverlaySource = {
       ...fixtureSource,
@@ -387,7 +400,7 @@ test(
     const finalStatus = await currentOverlay.status();
     const finalSearch = await currentOverlay.search({
       mode: "exact",
-      query: "wrela11/nat/next",
+      query: "fixture/new-object",
       limit: 10,
     });
     assert.deepEqual(
@@ -400,7 +413,7 @@ test(
       {
         newerGeneration: newerGeneration.indexGeneration,
         activeGeneration: newerGeneration.indexGeneration,
-        activeCatalogRevision: 4,
+        activeCatalogRevision: 2,
         newNameResults: 1,
       },
     );

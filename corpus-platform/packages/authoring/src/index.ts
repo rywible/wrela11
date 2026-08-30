@@ -33,6 +33,7 @@ export {
   type CatalogBindResult,
   type CatalogDiagnosticCode,
   type CatalogScope,
+  type CatalogSnapshot,
   type CatalogStore,
   type CatalogTargetKind,
   type CorpusOperationDependencies,
@@ -180,15 +181,17 @@ export interface FixtureCorpusOperationOptions {
 export async function createFixtureCorpusOperations(
   options: FixtureCorpusOperationOptions = {},
 ) {
+  const dependencies = createFixtureCorpusOperationDependencies();
   const overlay =
-    options.searchOverlay ?? (await createFixtureSearchOverlay()).overlay;
+    options.searchOverlay ??
+    (await createFixtureSearchOverlay(dependencies.catalog)).overlay;
   return createDiscoveredOperationService(
     FIXTURE_CORPUS_STATE,
     [
       new URL("./operations/", import.meta.url),
       ...(options.additionalOperationDirectories ?? []),
     ],
-    createFixtureCorpusOperationDependencies(),
+    dependencies,
     {
       searchOverlay: overlay,
     },

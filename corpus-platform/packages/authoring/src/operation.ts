@@ -20,6 +20,9 @@ const UNAVAILABLE_OPERATION_DEPENDENCIES: CorpusOperationDependencies =
       resolve() {
         return null;
       },
+      readSnapshot() {
+        return { revision: 0, bindings: [] };
+      },
     }),
     officialSnapshot: Object.freeze({
       contains() {

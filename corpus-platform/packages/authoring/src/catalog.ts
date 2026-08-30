@@ -47,6 +47,11 @@ export interface RequestedNameBinding {
   readonly actor: CatalogActor;
 }
 
+export interface CatalogSnapshot {
+  readonly revision: number;
+  readonly bindings: readonly NameBinding[];
+}
+
 export type CatalogBindResult =
   | {
       readonly kind: "written";
@@ -72,6 +77,7 @@ export interface CatalogStore {
     key: string,
     revision?: number,
   ) => NameBinding | null;
+  readonly readSnapshot: () => CatalogSnapshot;
 }
 
 export interface OfficialSnapshotReader {
@@ -215,6 +221,18 @@ export function createFixtureCatalogStore(): CatalogStore {
         return history.at(-1) ?? null;
       }
       return history.find((binding) => binding.revision === revision) ?? null;
+    },
+    readSnapshot() {
+      const bindings = [...head.histories.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .flatMap(([, history]) => {
+          const binding = history.at(-1);
+          return binding === undefined ? [] : [binding];
+        });
+      return Object.freeze({
+        revision: head.revision,
+        bindings: Object.freeze(bindings),
+      });
     },
   };
 }

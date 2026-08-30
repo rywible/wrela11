@@ -6,16 +6,20 @@ import {
   createFixtureCorpusOperations,
 } from "@wrela/corpus-platform";
 
-const EMPTY_CORPUS_ROOT =
-  "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const OFFICIAL_CORPUS_ROOT =
+  "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
 const FIXTURE_INDEX_GENERATION =
-  "sha256:2b1a51e29fa4524f352c4eb4d46fd35facad7cdba65f4523836e6d5026e981a4";
-const SUCCESSOR_ID =
-  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const ADDITION_ID =
-  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const SUCCESSOR_PROOF_ID =
-  "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+  "sha256:fb4bfa66bdec212282c277c0b91dbf0da68ba9ca847e3d0afcc5fae7c9a64c1e";
+const EMPTY_SET_OBJECT_ID =
+  "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032";
+const UNIQUENESS_CLAIM_ID =
+  "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f";
+const REALIZATION_CLAIM_ID =
+  "2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa";
+const UNIQUENESS_PROOF_ID =
+  "e2e7dcf686062e3c9ad3ff0a6b918f9d92b0b6663fd263f1bb5cf7889f4b3b2c";
+const REALIZATION_PROOF_ID =
+  "273b35215885b54312979cc88d7b40f9d711e8cc8f4b09ffd0ed543caff5ae7c";
 
 test("exact search returns one deterministic result from a source-bound immutable index", async () => {
   const operations = await createFixtureCorpusOperations();
@@ -25,7 +29,7 @@ test("exact search returns one deterministic result from a source-bound immutabl
     operation: "corpus_search",
     input: {
       mode: "exact",
-      query: "wrela11/nat/successor",
+      query: EMPTY_SET_OBJECT_ID,
       limit: 10,
     },
   });
@@ -65,8 +69,8 @@ test("exact search returns one deterministic result from a source-bound immutabl
     },
     {
       source: {
-        corpusRoot: EMPTY_CORPUS_ROOT,
-        catalogRevision: 3,
+        corpusRoot: OFFICIAL_CORPUS_ROOT,
+        catalogRevision: 0,
         searchOverlaySchema: "1",
       },
       page: {
@@ -79,15 +83,9 @@ test("exact search returns one deterministic result from a source-bound immutabl
         {
           target: {
             kind: "derived_object",
-            identity: SUCCESSOR_ID,
+            identity: EMPTY_SET_OBJECT_ID,
           },
-          bindings: [
-            {
-              scope: "public",
-              key: "wrela11/nat/successor",
-              displayLabel: "Natural number successor",
-            },
-          ],
+          bindings: [],
         },
       ],
     },
@@ -102,7 +100,7 @@ test("prefix search uses stable source ordering", async () => {
     operation: "corpus_search",
     input: {
       mode: "prefix",
-      query: "wrela11/nat/",
+      query: "2",
       limit: 10,
     },
   });
@@ -124,31 +122,13 @@ test("prefix search uses stable source ordering", async () => {
       nextCursor: null,
     },
     results: [
-      {
-        target: { kind: "claim", identity: ADDITION_ID },
-        bindings: [
-          {
-            scope: "public",
-            key: "wrela11/nat/addition",
-            displayLabel: "Natural number addition",
-          },
-        ],
-      },
-      {
-        target: { kind: "derived_object", identity: SUCCESSOR_ID },
-        bindings: [
-          {
-            scope: "public",
-            key: "wrela11/nat/successor",
-            displayLabel: "Natural number successor",
-          },
-        ],
-      },
+      { target: { kind: "claim", identity: REALIZATION_CLAIM_ID }, bindings: [] },
+      { target: { kind: "proof", identity: REALIZATION_PROOF_ID }, bindings: [] },
     ],
   });
 });
 
-test("token search requires every normalized ASCII token and keeps stable ordering", async () => {
+test("token search uses native formal kinds and keeps stable ordering", async () => {
   const operations = await createFixtureCorpusOperations();
 
   const response = await operations.invoke({
@@ -156,7 +136,7 @@ test("token search requires every normalized ASCII token and keeps stable orderi
     operation: "corpus_search",
     input: {
       mode: "token",
-      query: "NAT successor",
+      query: "CLAIM",
       limit: 10,
     },
   });
@@ -180,26 +160,8 @@ test("token search requires every normalized ASCII token and keeps stable orderi
         nextCursor: null,
       },
       results: [
-        {
-          target: { kind: "proof", identity: SUCCESSOR_PROOF_ID },
-          bindings: [
-            {
-              scope: "project",
-              key: "examples/nat/successor-proof",
-              displayLabel: "Successor witness proof",
-            },
-          ],
-        },
-        {
-          target: { kind: "derived_object", identity: SUCCESSOR_ID },
-          bindings: [
-            {
-              scope: "public",
-              key: "wrela11/nat/successor",
-              displayLabel: "Natural number successor",
-            },
-          ],
-        },
+        { target: { kind: "claim", identity: UNIQUENESS_CLAIM_ID }, bindings: [] },
+        { target: { kind: "claim", identity: REALIZATION_CLAIM_ID }, bindings: [] },
       ],
     },
   );
@@ -212,8 +174,8 @@ test("search pagination uses an explicit stable cursor", async () => {
     operation: "corpus_search",
     input: {
       mode: "token",
-      query: "nat",
-      limit: 2,
+      query: "proof",
+      limit: 1,
     },
   } as const;
 
@@ -260,50 +222,22 @@ test("search pagination uses an explicit stable cursor", async () => {
     },
     {
       firstPage: {
-        limit: 2,
-        totalResults: 3,
-        returnedResults: 2,
+        limit: 1,
+        totalResults: 2,
+        returnedResults: 1,
         nextCursor: firstResult.page.nextCursor,
       },
       firstResults: [
-        {
-          target: { kind: "proof", identity: SUCCESSOR_PROOF_ID },
-          bindings: [
-            {
-              scope: "project",
-              key: "examples/nat/successor-proof",
-              displayLabel: "Successor witness proof",
-            },
-          ],
-        },
-        {
-          target: { kind: "claim", identity: ADDITION_ID },
-          bindings: [
-            {
-              scope: "public",
-              key: "wrela11/nat/addition",
-              displayLabel: "Natural number addition",
-            },
-          ],
-        },
+        { target: { kind: "proof", identity: REALIZATION_PROOF_ID }, bindings: [] },
       ],
       secondPage: {
-        limit: 2,
-        totalResults: 3,
+        limit: 1,
+        totalResults: 2,
         returnedResults: 1,
         nextCursor: null,
       },
       secondResults: [
-        {
-          target: { kind: "derived_object", identity: SUCCESSOR_ID },
-          bindings: [
-            {
-              scope: "public",
-              key: "wrela11/nat/successor",
-              displayLabel: "Natural number successor",
-            },
-          ],
-        },
+        { target: { kind: "proof", identity: UNIQUENESS_PROOF_ID }, bindings: [] },
       ],
     },
   );
@@ -374,7 +308,7 @@ test("search cursors are bound to their immutable generation, query, and valid o
   const first = await operations.invoke({
     authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
     operation: "corpus_search",
-    input: { mode: "token", query: "nat", limit: 1 },
+    input: { mode: "token", query: "claim", limit: 1 },
   });
   assert.equal(first.outcome.kind, "success");
   if (!("result" in first)) {
@@ -398,7 +332,7 @@ test("search cursors are bound to their immutable generation, query, and valid o
       operation: "corpus_search",
       input: {
         mode: "token",
-        query: "successor",
+        query: "proof",
         limit: 1,
         cursor,
       },
@@ -408,7 +342,7 @@ test("search cursors are bound to their immutable generation, query, and valid o
       operation: "corpus_search",
       input: {
         mode: "token",
-        query: "nat",
+        query: "claim",
         limit: 1,
         cursor: outOfRangeCursor,
       },

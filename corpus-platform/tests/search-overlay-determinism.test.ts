@@ -63,7 +63,7 @@ test("Regression Case: schema 1 source and query normalization ignore the host U
     formalRecords: [target],
     catalogBindings: [
       {
-        scope: "public",
+        scope: { kind: "public" },
         key: "examples/schema-owned-case",
         displayLabel: "\uA7CE A",
         target,
@@ -129,7 +129,7 @@ test("Regression Case: every emitted cursor accepts a maximum-byte query on its 
     catalogRevision: 2,
     formalRecords: targets,
     catalogBindings: targets.map((target, index) => ({
-      scope: "project" as const,
+      scope: { kind: "project" as const, project: "cursor-fixture" },
       key: `examples/cursor-bound/${index}`,
       displayLabel: query,
       target,
@@ -198,13 +198,13 @@ test("cursor query digests distinguish canonical JSON strings with the same UTF-
     formalRecords: targets,
     catalogBindings: targets.flatMap((target, index) => [
       {
-        scope: "project" as const,
+        scope: { kind: "project" as const, project: "query-fixture" },
         key: `examples/canonical-query/${index}/surrogate`,
         displayLabel: "\uD800",
         target,
       },
       {
-        scope: "project" as const,
+        scope: { kind: "project" as const, project: "query-fixture" },
         key: `examples/canonical-query/${index}/replacement`,
         displayLabel: "\uFFFD",
         target,
@@ -265,7 +265,7 @@ test("recorded pre-normalization document and generation byte bounds stop source
     catalogRevision: 4,
     formalRecords: [documentTarget],
     catalogBindings: Array.from({ length: 32 }, (_, index) => ({
-      scope: "project" as const,
+      scope: { kind: "project" as const, project: "document-bound" },
       key: `k${index.toString().padStart(2, "0")}/${"x".repeat(496)}`,
       displayLabel: "y".repeat(100),
       target: documentTarget,
@@ -296,7 +296,7 @@ test("recorded pre-normalization document and generation byte bounds stop source
     formalRecords: generationTargets,
     catalogBindings: generationTargets.flatMap((target, targetIndex) =>
       Array.from({ length: 7 }, (_, bindingIndex) => ({
-        scope: "project" as const,
+        scope: { kind: "project" as const, project: "generation-bound" },
         key:
           `g${targetIndex.toString(16).padStart(3, "0")}/${bindingIndex}/` +
           "x".repeat(293),

@@ -25,18 +25,23 @@ interface WorkflowRequest {
 const WORKFLOW = [
   {
     operation: "corpus_search",
-    input: { mode: "token", query: "nat", limit: 2 },
+    input: { mode: "token", query: "claim", limit: 1 },
   },
   { operation: "corpus_delete_index", input: {} },
   {
     operation: "corpus_search",
-    input: { mode: "exact", query: "wrela11/nat/successor", limit: 10 },
+    input: {
+      mode: "exact",
+      query:
+        "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032",
+      limit: 10,
+    },
   },
   { operation: "corpus_index_status", input: {} },
   { operation: "corpus_rebuild_index", input: {} },
   {
     operation: "corpus_search",
-    input: { mode: "prefix", query: "wrela11/nat/", limit: 10 },
+    input: { mode: "prefix", query: "2", limit: 10 },
   },
 ] as const satisfies readonly WorkflowRequest[];
 
@@ -128,9 +133,13 @@ test(
         cliExitCodes: [0, 0, 1, 0, 0, 0],
         httpStatuses: [200, 200, 400, 200, 200, 200],
         mcpToolNames: [
+          "corpus_bind_name",
           "corpus_delete_index",
+          "corpus_graph",
           "corpus_index_status",
+          "corpus_inspect",
           "corpus_rebuild_index",
+          "corpus_resolve_name",
           "corpus_search",
           "corpus_status",
         ],

@@ -51,7 +51,7 @@ test("every public diagnostic has identical stable meanings across all four surf
   context.after(() => server.close());
   const address = server.address() as AddressInfo;
   const corpusRoot =
-    "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
   const cases = [
     {
       name: "invalid request",
@@ -183,7 +183,7 @@ test("every public diagnostic has identical stable meanings across all four surf
         observedCorpusRoot: corpusRoot,
         diagnostic: {
           path: ["operation"],
-          expected: "corpus_status,fixture_outcome",
+          expected: "corpus_graph,corpus_inspect,corpus_status,fixture_outcome",
           actual: "missing_operation",
         },
       },

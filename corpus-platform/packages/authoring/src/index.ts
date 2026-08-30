@@ -54,7 +54,32 @@ export {
   type StagedOfficialPublication,
   type PriorCommitManifest,
 } from "./official-publication.ts";
+export {
+  CORPUS_RECORD_KINDS,
+  type CanonicalBytes,
+  type CorpusAdmissionLocation,
+  type DerivedObjectCertification,
+  type CorpusInspectionRecord,
+  type CorpusInspectionSnapshot,
+  type CorpusRecordKind,
+  type CorpusRecordReference,
+} from "./corpus-record.ts";
 export { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
+export type {
+  CorpusGraphBounds,
+  CorpusGraphDirection,
+  CorpusGraphEdge,
+  CorpusGraphEdgeMeaning,
+  CorpusGraphInput,
+  CorpusGraphNode,
+  CorpusGraphResult,
+  CorpusGraphTruncationReason,
+} from "./operations/corpus-graph.operation.ts";
+export { CORPUS_GRAPH_LIMITS } from "./operations/corpus-graph.operation.ts";
+export type {
+  CorpusInspectInput,
+  CorpusInspectResult,
+} from "./operations/corpus-inspect.operation.ts";
 export type {
   CorpusStatusInput,
   CorpusStatusResult,

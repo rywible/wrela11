@@ -28,6 +28,20 @@ The common request diagnostics are `invalid_request`, `unsupported_authoring_pro
 
 `corpus_status` reports the Checker Contract, Authoring Protocol, Semantic Root Manifest, and Search Overlay compatibility strata; the active fixture kernel release and Required Checker artifact identities; the Foundation Root; pinned Semantic Root; official Corpus Root and head generation; and the sorted supported-operation capabilities.
 
+`corpus_inspect` reads one exact `claim`, `proof`, or `derived_object` identity at an explicit snapshot generation. Its result includes the calculated content identity, structured canonical content, complete canonical bytes in base64, the zero-based Acceptance Journal leaf and exact checking-request path, declared dependencies, and establishing Proof information. Canonical bytes are an inspection and replay output only; no operation in this slice accepts them as authoring input.
+
+A Realization remains a Claim rather than acquiring a new formal node kind or identity domain. The fixture marks its Realization Claim with `canonicalContent.role: "realization"`. A Derived Object certification likewise remains the native pair of exact Derived Object and uniqueness-Claim identities outside the object's formal identity. Inspection exposes that certification, its establishing Proofs, canonical pair bytes, and admission location without inventing a certification identity.
+
+`corpus_graph` traverses the exact relationships exposed by that snapshot. Every request supplies an exact root, `upstream` or `downstream` direction, and all four bounds: `maxDepth`, `maxNodes`, `maxEdges`, and `maxWork`. A work unit is one incident edge examined by the deterministic breadth-first traversal. Public requests are capped at depth 16, 256 nodes, 512 edges, and 1,024 work units. The result echoes the requested bounds and reports whether `max_depth`, `max_nodes`, `max_edges`, or `max_work` truncated the stable result prefix, together with the observed depth, node count, edge count, and work.
+
+Graph edges retain one canonical source-to-target orientation even for downstream traversal:
+
+- `declares_claim_dependency` and `declares_derived_object_dependency` point from content to a dependency committed by that source identity;
+- `proof_establishes_claim` points from a Proof to the exact Claim it establishes. A Corpus Proof embeds that Claim and marks the edge as contributing to its identity; a bare establishing Proof is linked through its exact evidence context and does not;
+- `derived_object_certified_by_uniqueness_claim` points from a Derived Object to the exact certification Claim but is explicitly not part of the object's identity.
+
+Both operations report `malformed_identity`, `unknown_identity`, `kind_mismatch`, and `generation_unavailable` as stable domain diagnostics. They use only identity-addressed fixture snapshots, never mutable catalog names or a Search Overlay, and do not mutate official state.
+
 Core library use:
 
 ```ts
@@ -65,12 +79,13 @@ Adding a contribution does not modify a shared switch or hand-maintained operati
 
 ## Deterministic fixture
 
-`FIXTURE_CORPUS_STATE` is the only state used by the current public operations. It pins the approved Checker Contract ID and Foundation Root plus the Checker Contract's empty Corpus Root. The kernel manifest, Required Checker artifact digests, and Semantic Root are explicitly fixture identities, not a released kernel adoption or Wrela release endorsement. The fixture performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
+`FIXTURE_CORPUS_STATE` is the only state used by the current public operations. It pins the approved Checker Contract ID and Foundation Root plus one deterministic generation derived from the accepted `derived-object-after-certification` Checker Contract fixture. The snapshot contains the exact uniqueness Claim and bare establishing Proof, the certified empty-set Derived Object and certification pair, and the candidate Corpus Proof with its Claim marked as the Realization-role example. Its Corpus Root is the one-leaf checkpoint calculated from that exact accepted checking request. The kernel manifest, Required Checker artifact digests, and Semantic Root remain explicit fixture identities, not a released kernel adoption or Wrela release endorsement. Reads perform no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
 
-The status operation still uses this fixture; it does not silently follow the
-official head. Real kernel adoption, Fly deployment and authentication,
-Authoring Model lowering, inspection, catalog, and search behavior belong to
-their later milestone tickets and are absent here.
+The status and inspection operations use this deterministic fixture; they do
+not silently follow the official head. Real kernel adoption, Fly deployment and
+authentication, Authoring Model lowering, durable hosted inspection, catalog,
+and search behavior remain owned by later milestone tickets. The official
+publication repository below is independent of the inspection fixture.
 
 ## Official publication storage
 

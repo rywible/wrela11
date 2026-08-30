@@ -40,8 +40,18 @@ test("a feature-local operation is discovered without a central registry edit", 
       ).supportedCapabilities,
     },
     {
-      operationNames: ["corpus_status", "fixture_echo"],
-      mcpToolNames: ["corpus_status", "fixture_echo"],
+      operationNames: [
+        "corpus_graph",
+        "corpus_inspect",
+        "corpus_status",
+        "fixture_echo",
+      ],
+      mcpToolNames: [
+        "corpus_graph",
+        "corpus_inspect",
+        "corpus_status",
+        "fixture_echo",
+      ],
       extension: {
         authoringProtocolVersion: "1.0",
         operation: "fixture_echo",
@@ -51,12 +61,17 @@ test("a feature-local operation is discovered without a central registry edit", 
         },
         stage: "complete",
         observedCorpusRoot:
-          "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
         result: {
           echoed: "hello",
         },
       },
-      statusCapabilities: ["corpus_status", "fixture_echo"],
+      statusCapabilities: [
+        "corpus_graph",
+        "corpus_inspect",
+        "corpus_status",
+        "fixture_echo",
+      ],
     },
   );
 });

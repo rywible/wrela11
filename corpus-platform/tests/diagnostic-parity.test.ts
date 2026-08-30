@@ -149,7 +149,7 @@ test("all public adapters preserve stable protocol-version diagnostic fields", a
     },
     stage: "request_validation",
     observedCorpusRoot:
-      "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
     diagnostic: {
       path: ["authoringProtocolVersion"],
       expected: "1.0",

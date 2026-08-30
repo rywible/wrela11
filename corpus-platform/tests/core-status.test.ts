@@ -25,7 +25,7 @@ test("core library reports the deterministic corpus status", async () => {
     },
     stage: "complete",
     observedCorpusRoot:
-      "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
     result: {
       compatibility: {
         checkerContract: {
@@ -62,10 +62,10 @@ test("core library reports the deterministic corpus status", async () => {
       pinnedSemanticRoot:
         "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93",
       officialCorpus: {
-        root: "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        headGeneration: 0,
+        root: "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
+        headGeneration: 1,
       },
-      supportedCapabilities: ["corpus_status"],
+      supportedCapabilities: ["corpus_graph", "corpus_inspect", "corpus_status"],
     },
   });
 });

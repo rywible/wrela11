@@ -1,3 +1,5 @@
+import type { CorpusInspectionSnapshot } from "./corpus-record.ts";
+
 export interface KernelReleaseIdentity {
   readonly version: string;
   readonly manifestDigest: string;
@@ -36,4 +38,5 @@ export interface CorpusState {
     readonly root: string;
     readonly headGeneration: number;
   };
+  readonly inspectionSnapshots: readonly CorpusInspectionSnapshot[];
 }

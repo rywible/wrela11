@@ -67,7 +67,7 @@ test("contributed domain diagnostics and thrown failures remain structured acros
         },
         stage: "operation_execution",
         observedCorpusRoot:
-          "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
         diagnostic: {
           path: ["input", "behavior"],
           expected: "accepted fixture behavior",
@@ -87,7 +87,7 @@ test("contributed domain diagnostics and thrown failures remain structured acros
         },
         stage: "operation_execution",
         observedCorpusRoot:
-          "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
         diagnostic: {
           path: [],
           expected: undefined,
@@ -225,7 +225,7 @@ test("a throwing contributed input guard is contained across public surfaces", a
     },
     stage: "operation_execution",
     observedCorpusRoot:
-      "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
     diagnostic: {
       path: [],
       explanation: "The operation could not be completed.",

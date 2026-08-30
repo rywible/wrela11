@@ -65,9 +65,49 @@ Adding a contribution does not modify a shared switch or hand-maintained operati
 
 ## Deterministic fixture
 
-`FIXTURE_CORPUS_STATE` is the only state used by this slice. It pins the approved Checker Contract ID and Foundation Root plus the Checker Contract's empty Corpus Root. The kernel manifest, Required Checker artifact digests, and Semantic Root are explicitly fixture identities, not a released kernel adoption or Wrela release endorsement. The fixture performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
+`FIXTURE_CORPUS_STATE` is the only state used by the current public operations. It pins the approved Checker Contract ID and Foundation Root plus the Checker Contract's empty Corpus Root. The kernel manifest, Required Checker artifact digests, and Semantic Root are explicitly fixture identities, not a released kernel adoption or Wrela release endorsement. The fixture performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
 
-Real kernel adoption, Tigris publication, Fly deployment and authentication, Authoring Model lowering, inspection, catalog, and search behavior belong to their later milestone tickets and are absent here.
+The status operation still uses this fixture; it does not silently follow the
+official head. Real kernel adoption, Fly deployment and authentication,
+Authoring Model lowering, inspection, catalog, and search behavior belong to
+their later milestone tickets and are absent here.
+
+## Official publication storage
+
+`createOfficialCorpusRepository` owns the official publication commit boundary.
+It stores canonical records, Acceptance Journal generations, compact Certified
+Corpus State, Required Checker view artifacts, and commit manifests as
+SHA-256-addressed immutable objects. Repeating an immutable write uses
+`If-None-Match: *`, verifies the already-stored bytes on a collision, and keeps
+the same content identity.
+
+`initializeGenesis` installs generation zero idempotently from the Checker
+Contract's exact empty `WRAJ` and `WRCS` worked vectors plus caller-supplied
+opaque Rust and Go Checker-view artifacts. This does not adopt a kernel release:
+the caller supplies the explicit kernel-lock and Semantic Root metadata that the
+reader must verify.
+
+`stageNextPublication` uploads every immutable object and its complete commit
+manifest without changing the official publication. `publishStaged` first
+re-reads and validates the complete staged snapshot, then replaces the one
+mutable official head with `If-Match` against the previously observed ETag. A
+lost compare-and-swap reports `OfficialHeadConflictError`; staged objects remain
+unreachable and readers continue to see the winning complete generation.
+
+`readOfficialSnapshot` exposes no snapshot until it has verified the head and
+manifest schemas, every referenced SHA-256 identity and byte length, current and
+prior generation continuity, exact kernel-lock and Semantic Root metadata, and
+agreement between the canonical `WRAJ`, compact `WRCS`, leaf count, and Corpus
+Root. Object keys are private storage layout, not a public protocol surface.
+
+The server-only `@wrela/corpus-platform/tigris` adapter uses the AWS S3 client
+against Tigris and preserves ETags for conditional writes. Fly-managed
+configuration is read only from `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`,
+`AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional
+`AWS_SESSION_TOKEN`. The default endpoint is `https://t3.storage.dev` and the
+default region is `auto`. Configuration and storage errors never include
+credential values. The repository uses no database or durable local filesystem
+state.
 
 Node.js 24 or newer is required for direct execution of the repository's erasable TypeScript sources.
 

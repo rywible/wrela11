@@ -29,6 +29,28 @@ export {
   type CorpusState,
   type KernelReleaseIdentity,
 } from "./state.ts";
+export {
+  OfficialHeadConflictError,
+  OfficialPublicationIntegrityError,
+  ObjectStorePreconditionFailed,
+  createOfficialCorpusRepository,
+  type CommitManifest,
+  type ConditionalObjectStore,
+  type GenesisPublicationInput,
+  type ImmutableArtifactKind,
+  type ImmutableArtifactReference,
+  type ObjectWriteCondition,
+  type NextPublicationInput,
+  type OfficialCorpusRepository,
+  type OfficialCorpusSnapshot,
+  type OfficialHead,
+  type OfficialPublicationMetadata,
+  type OfficialPublicationIntegrityCode,
+  type ResolvedImmutableArtifact,
+  type SemanticRootMetadata,
+  type StagedOfficialPublication,
+  type PriorCommitManifest,
+} from "./official-publication.ts";
 export { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
 export type {
   CorpusStatusInput,

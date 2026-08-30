@@ -7,7 +7,8 @@
     "./cli": "./apps/cli/src/adapter.ts",
     "./protocol": "./packages/protocol/src/index.ts",
     "./http": "./apps/server/src/http.ts",
-    "./mcp": "./apps/server/src/mcp.ts"
+    "./mcp": "./apps/server/src/mcp.ts",
+    "./tigris": "./apps/server/src/tigris.ts"
   },
   "bin": {
     "wrela-corpus": "./apps/cli/src/main.ts"
@@ -21,5 +22,8 @@
   "devDependencies": {
     "@types/node": "24.3.0",
     "typescript": "5.9.2"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1121.0"
   }
 }

@@ -1,0 +1,11 @@
+{
+  "name": "@fixture/wrela",
+  "version": "1.0.0",
+  "dependencies": {
+    "@fixture/corpus-protocol": "1.0.0",
+    "@fixture/kernel-release": "1.0.0"
+  },
+  "wrelaRepositoryPolicy": {
+    "surface": "public"
+  }
+}

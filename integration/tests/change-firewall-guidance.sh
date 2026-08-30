@@ -18,9 +18,17 @@ require_text "$repo/docs/agents/change-firewall.md" 'kernel/check'
 require_text "$repo/docs/agents/change-firewall.md" 'corpus-platform/check'
 require_text "$repo/docs/agents/change-firewall.md" 'wrela/check'
 require_text "$repo/docs/agents/change-firewall.md" 'integration/check'
+require_text "$repo/docs/agents/change-firewall.md" './tools/github-branch-protection verify'
+require_text "$repo/docs/agents/change-firewall.md" 'zero approving reviews'
 require_text "$repo/.github/workflows/change-firewall.yml" './tools/repository-policy'
 require_text "$repo/.github/workflows/change-firewall.yml" 'matrix.module'
+require_text "$repo/.github/workflows/change-firewall.yml" '      - labeled'
+require_text "$repo/.github/workflows/change-firewall.yml" '      - unlabeled'
+require_text "$repo/.github/workflows/change-firewall.yml" '--pull-request-number'
+require_text "$repo/.github/workflows/change-firewall.yml" 'name: Change firewall required'
 require_text "$repo/.github/CODEOWNERS" '/kernel/ @rywible'
+require_text "$repo/.github/CODEOWNERS" '/tools/github-branch-protection @rywible'
+require_text "$repo/policy/github/main-protection.json" 'Change firewall required'
 
 actual=$(
   "$repo/tools/repository-policy" \

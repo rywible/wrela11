@@ -2,6 +2,9 @@
 /corpus-platform/kernel.lock @rywible
 /policy/ @rywible
 /tools/repository-policy @rywible
+/tools/github-branch-protection @rywible
+/.github/CODEOWNERS @rywible
 /.github/workflows/change-firewall.yml @rywible
 /integration/tests/repository-policy.sh @rywible
 /integration/tests/change-firewall-guidance.sh @rywible
+/integration/tests/github-protection.sh @rywible

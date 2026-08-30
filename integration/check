@@ -6,3 +6,4 @@ module=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$module/tests/kernel-release-non-adoption.sh"
 "$module/tests/repository-policy.sh"
 "$module/tests/change-firewall-guidance.sh"
+"$module/tests/github-protection.sh"

@@ -133,21 +133,29 @@ result forbidden'
   exit 1
 }
 
+set +e
 actual=$(
   "$policy" \
     --dependencies "$fixtures/no-dependencies.json" \
     --exceptional-cross-boundary-migration \
+    --pull-request-number 42 \
     --changed-path corpus-platform/kernel.lock \
-    --changed-path kernel/releases/kernel-v1/manifest.json
+    --changed-path kernel/releases/kernel-v1/manifest.json 2>&1
 )
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "undeclared exceptional migration exited $status, expected 1" >&2
+  exit 1
+}
 expected='change path=kernel/releases/kernel-v1/manifest.json module=kernel class=kernel-release authority-sensitive=yes
 change path=corpus-platform/kernel.lock module=corpus-platform class=platform-kernel-adoption authority-sensitive=no
-policy allowed code=exceptional-cross-boundary-migration-declared edge=kernel-release->platform-kernel-adoption
+policy forbidden code=exceptional-cross-boundary-migration-declaration-required edge=kernel-release->platform-kernel-adoption
 check module=kernel command=kernel/check
 check module=corpus-platform command=corpus-platform/check
-result allowed'
+result forbidden'
 [ "$actual" = "$expected" ] || {
-  printf '%s\n' 'declared exceptional migration output differed' >&2
+  printf '%s\n' 'undeclared exceptional migration output differed' >&2
   printf '%s\n' "$actual" >&2
   exit 1
 }
@@ -182,7 +190,7 @@ set -e
   printf '%s\n' "integration production policy exited $status, expected 1" >&2
   exit 1
 }
-expected='policy forbidden code=integration-production-implementation path=integration/src/service.ts
+expected='policy forbidden code=integration-production-implementation path=integration/src/service.ts reason=path-not-test-or-release-orchestration
 result forbidden'
 [ "$actual" = "$expected" ] || {
   printf '%s\n' 'integration production diagnostic differed' >&2
@@ -281,3 +289,265 @@ platform_kernel_adoption=false'
 }
 
 printf '%s\n' 'policy: CI receives the module matrix and authority classification'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/undeclared-forbidden" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "undeclared forbidden reference exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=kernel->corpus-platform scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=kernel/src/main.ts
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'undeclared forbidden dependency diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: undeclared forbidden source imports are discovered'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/undeclared-allowed" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "undeclared allowed reference exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=wrela->corpus-platform scope=production surface=public reason=undeclared-cross-module-reference origin=wrela/package.json
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'undeclared otherwise-allowed dependency diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: otherwise-allowed dependencies must be declared'
+
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/declared-surfaces" \
+    --dependencies "$fixtures/allowed-dependencies.json"
+)
+expected='dependency allowed edge=corpus-platform->kernel scope=production surface=release
+dependency allowed edge=wrela->kernel scope=production surface=release
+dependency allowed edge=wrela->corpus-platform scope=production surface=public
+dependency allowed edge=integration->kernel scope=test surface=release
+dependency allowed edge=integration->corpus-platform scope=test surface=public
+dependency allowed edge=integration->wrela scope=release-gate surface=public
+result allowed'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'declared released/public dependencies differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: declared released and public dependencies pass inspection'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/integration-bypasses" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "integration bypass policy exited $status, expected 1" >&2
+  exit 1
+}
+expected='policy forbidden code=integration-production-implementation path=integration/package.json reason=root-production-manifest
+policy forbidden code=integration-production-implementation path=integration/runtime/service.ts reason=path-not-test-or-release-orchestration
+policy forbidden code=integration-production-implementation path=integration/service.ts reason=path-not-test-or-release-orchestration
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'integration positive policy diagnostics differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: integration runtime and production manifests are rejected'
+
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/exceptional-migration" \
+    --dependencies "$fixtures/no-dependencies.json" \
+    --exceptional-cross-boundary-migration \
+    --pull-request-number 42 \
+    --changed-path "kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json" \
+    --changed-path corpus-platform/kernel.lock \
+    --changed-path policy/exceptions/pr-42.json
+)
+expected='change path=kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json module=kernel class=kernel-release authority-sensitive=yes
+change path=corpus-platform/kernel.lock module=corpus-platform class=platform-kernel-adoption authority-sensitive=no
+change path=policy/exceptions/pr-42.json module=shared class=shared-guidance authority-sensitive=no
+policy allowed code=exceptional-cross-boundary-migration-declared declaration=policy/exceptions/pr-42.json pull-request=42
+check module=kernel command=kernel/check
+check module=corpus-platform command=corpus-platform/check
+check module=wrela command=wrela/check
+check module=integration command=integration/check
+result allowed'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'labeled exceptional migration output differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: a labeled migration requires an exact persisted declaration'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/exceptional-migration" \
+    --dependencies "$fixtures/no-dependencies.json" \
+    --pull-request-number 42 \
+    --changed-path "kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json" \
+    --changed-path corpus-platform/kernel.lock \
+    --changed-path policy/exceptions/pr-42.json 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "unlabeled migration exited $status, expected 1" >&2
+  exit 1
+}
+expected='change path=kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json module=kernel class=kernel-release authority-sensitive=yes
+change path=corpus-platform/kernel.lock module=corpus-platform class=platform-kernel-adoption authority-sensitive=no
+change path=policy/exceptions/pr-42.json module=shared class=shared-guidance authority-sensitive=no
+policy forbidden code=exceptional-cross-boundary-migration-label-required declaration=policy/exceptions/pr-42.json pull-request=42
+check module=kernel command=kernel/check
+check module=corpus-platform command=corpus-platform/check
+check module=wrela command=wrela/check
+check module=integration command=integration/check
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'unlabeled exceptional migration output differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: removing the migration label revokes PR authorization'
+
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/exceptional-migration" \
+    --dependencies "$fixtures/no-dependencies.json" \
+    --changed-path "kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json" \
+    --changed-path corpus-platform/kernel.lock \
+    --changed-path policy/exceptions/pr-42.json
+)
+expected='change path=kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/manifest.json module=kernel class=kernel-release authority-sensitive=yes
+change path=corpus-platform/kernel.lock module=corpus-platform class=platform-kernel-adoption authority-sensitive=no
+change path=policy/exceptions/pr-42.json module=shared class=shared-guidance authority-sensitive=no
+policy allowed code=persisted-exceptional-cross-boundary-migration declaration=policy/exceptions/pr-42.json pull-request=42
+check module=kernel command=kernel/check
+check module=corpus-platform command=corpus-platform/check
+check module=wrela command=wrela/check
+check module=integration command=integration/check
+result allowed'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'post-merge exceptional migration output differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: a protected-branch push reuses the persisted PR declaration'
+
+actual=$(
+  "$policy" \
+    --dependencies "$fixtures/no-dependencies.json" \
+    --changed-path kernel/tests/generate-f0-02-vectors.py \
+    --changed-path kernel/testdata/f0-03-replacement-z-equals-y.hex \
+    --changed-path kernel/testdata/golden.hex \
+    --changed-path kernel/tests/generate-f0-05-large-frontier.py
+)
+expected='change path=kernel/testdata/f0-03-replacement-z-equals-y.hex module=kernel class=kernel-foundation authority-sensitive=yes
+change path=kernel/testdata/golden.hex module=kernel class=kernel-contract authority-sensitive=yes
+change path=kernel/tests/generate-f0-02-vectors.py module=kernel class=kernel-contract authority-sensitive=yes
+change path=kernel/tests/generate-f0-05-large-frontier.py module=kernel class=kernel-contract authority-sensitive=yes
+check module=kernel command=kernel/check
+result allowed'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'existing kernel formal-impact classification differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: existing contract and Foundation material is classified by formal impact'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/language-source-bypasses" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "Go/Rust source bypass policy exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=kernel->corpus-platform scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=kernel/src/main.go
+dependency forbidden edge=corpus-platform->wrela scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=corpus-platform/src/lib.rs
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'Go/Rust source dependency diagnostics differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: Go and Rust cross-module source escapes are discovered'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/manifest-source-bypass" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' "Cargo source bypass policy exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=kernel->corpus-platform scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=kernel/Cargo.toml
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'Cargo path dependency diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: Cargo path dependencies are discovered from manifests'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/malformed-manifest" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 2 ] || {
+  printf '%s\n' "malformed inspected manifest exited $status, expected 2" >&2
+  exit 1
+}
+expected='policy invalid code=repository-inspection path=wrela/package.json expected=valid-package-json actual=JSONDecodeError
+result invalid'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' 'malformed inspected manifest diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: malformed inspected manifests fail closed'

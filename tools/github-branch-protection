@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Verify or apply Wrela's declarative GitHub branch protection."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="operation", required=True)
+
+    verify = subparsers.add_parser("verify")
+    verify.add_argument("--config", type=Path, required=True)
+    verify.add_argument("--current", type=Path)
+
+    apply = subparsers.add_parser("apply")
+    apply.add_argument("--config", type=Path, required=True)
+    apply.add_argument("--dry-run", action="store_true")
+    apply.add_argument("--confirm")
+    return parser.parse_args()
+
+
+def load_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    config = load_json(path)
+    if not isinstance(config, dict) or config.get("version") != 1:
+        raise ValueError("config must be a version 1 object")
+    if not isinstance(config.get("repository"), str) or not isinstance(
+        config.get("branch"), str
+    ):
+        raise ValueError("config must identify repository and branch")
+    if not isinstance(config.get("protection"), dict):
+        raise ValueError("config must contain a protection object")
+    return config
+
+
+def endpoint(config: dict[str, Any]) -> str:
+    return (
+        f"repos/{config['repository']}/branches/{config['branch']}/protection"
+    )
+
+
+def github_current(config: dict[str, Any]) -> dict[str, Any]:
+    process = subprocess.run(
+        ["gh", "api", endpoint(config)],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if process.returncode != 0:
+        if "HTTP 404" in process.stderr:
+            return {"status": 404, "message": "Branch not protected"}
+        raise RuntimeError(f"gh api exited {process.returncode}")
+    current = json.loads(process.stdout)
+    if not isinstance(current, dict):
+        raise ValueError("GitHub protection response must be an object")
+    return current
+
+
+def current_value(current: dict[str, Any], path: tuple[str, ...]) -> Any:
+    value: Any = current
+    for component in path:
+        if not isinstance(value, dict) or component not in value:
+            return None
+        value = value[component]
+    if isinstance(value, dict) and "enabled" in value:
+        return value["enabled"]
+    return value
+
+
+def protection_differences(
+    expected: dict[str, Any], current: dict[str, Any]
+) -> list[tuple[str, Any, Any]]:
+    paths = [
+        ("required_status_checks", "strict"),
+        ("required_status_checks", "contexts"),
+        ("enforce_admins",),
+        ("required_pull_request_reviews", "dismiss_stale_reviews"),
+        ("required_pull_request_reviews", "require_code_owner_reviews"),
+        ("required_pull_request_reviews", "required_approving_review_count"),
+        ("required_pull_request_reviews", "require_last_push_approval"),
+        ("restrictions",),
+        ("required_linear_history",),
+        ("allow_force_pushes",),
+        ("allow_deletions",),
+        ("block_creations",),
+        ("required_conversation_resolution",),
+        ("lock_branch",),
+        ("allow_fork_syncing",),
+    ]
+    differences = []
+    for path in paths:
+        expected_value = current_value(expected, path)
+        actual_value = current_value(current, path)
+        if path == ("required_status_checks", "contexts"):
+            expected_value = sorted(expected_value or [])
+            actual_value = sorted(actual_value or [])
+        if expected_value != actual_value:
+            differences.append((".".join(path), expected_value, actual_value))
+    return differences
+
+
+def render(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def verify(config: dict[str, Any], current: dict[str, Any]) -> int:
+    if current.get("status") == 404:
+        print("protection forbidden path=$ expected=protected actual=HTTP-404")
+        print("result forbidden")
+        return 1
+
+    differences = protection_differences(config["protection"], current)
+    if differences:
+        for path, expected, actual in differences:
+            print(
+                f"protection forbidden path={path} expected={render(expected)} "
+                f"actual={render(actual)}"
+            )
+        print("result forbidden")
+        return 1
+
+    protection = config["protection"]
+    contexts = protection["required_status_checks"]["contexts"]
+    reviews = protection["required_pull_request_reviews"]
+    print(
+        f"protection allowed repository={config['repository']} "
+        f"branch={config['branch']} required-status={json.dumps(contexts[0])} "
+        "pull-request=yes "
+        f"approvals={reviews['required_approving_review_count']} "
+        f"enforce-admins={'yes' if protection['enforce_admins'] else 'no'} "
+        f"force-pushes={'yes' if protection['allow_force_pushes'] else 'no'} "
+        f"deletions={'yes' if protection['allow_deletions'] else 'no'}"
+    )
+    print("result allowed")
+    return 0
+
+
+def apply(config: dict[str, Any], dry_run: bool, confirmation: str | None) -> int:
+    target = f"{config['repository']}:{config['branch']}"
+    payload = json.dumps(config["protection"], sort_keys=True, separators=(",", ":"))
+    print(f"protection apply method=PUT endpoint={endpoint(config)}")
+    print(f"payload={payload}")
+    if dry_run:
+        print("result planned")
+        return 0
+    if confirmation != target:
+        print(f"protection invalid expected-confirmation={target}")
+        print("result invalid")
+        return 2
+    process = subprocess.run(
+        ["gh", "api", "--method", "PUT", endpoint(config), "--input", "-"],
+        input=payload,
+        check=False,
+        text=True,
+    )
+    if process.returncode != 0:
+        print(f"protection invalid code=github-api-exit-{process.returncode}")
+        print("result invalid")
+        return 2
+    print("result applied")
+    return 0
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        config = load_config(args.config)
+        if args.operation == "verify":
+            current = load_json(args.current) if args.current else github_current(config)
+            if not isinstance(current, dict):
+                raise ValueError("current protection must be an object")
+            return verify(config, current)
+        return apply(config, args.dry_run, args.confirm)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, RuntimeError) as error:
+        print(
+            f"protection invalid code={error.__class__.__name__} "
+            f"message={json.dumps(str(error))}"
+        )
+        print("result invalid")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

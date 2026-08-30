@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/kernel-release",
+  "version": "1.0.0",
+  "wrelaRepositoryPolicy": {
+    "surface": "release"
+  }
+}

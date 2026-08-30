@@ -1,0 +1,6 @@
+[package]
+name = "fixture-kernel"
+version = "0.1.0"
+
+[dependencies]
+corpus-platform = { path = "../corpus-platform/crate" }

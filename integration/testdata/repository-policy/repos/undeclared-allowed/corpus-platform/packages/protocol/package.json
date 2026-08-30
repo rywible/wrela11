@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/corpus-protocol",
+  "version": "1.0.0",
+  "wrelaRepositoryPolicy": {
+    "surface": "public"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/wrela",
+  "private": true,
+  "dependencies": {
+    "@fixture/corpus-protocol": "1.0.0"
+  }
+}

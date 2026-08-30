@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "kind": "kernel-release-platform-adoption",
+  "pull_request": 42,
+  "kernel_release_prefix": "kernel/releases/kernel-v1.0.0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+  "platform_lock": "corpus-platform/kernel.lock",
+  "reason": "One-time compatibility migration fixture"
+}

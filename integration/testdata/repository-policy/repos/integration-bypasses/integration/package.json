@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/integration-runtime",
+  "private": true,
+  "main": "runtime/service.js",
+  "dependencies": {
+    "express": "1.0.0"
+  }
+}

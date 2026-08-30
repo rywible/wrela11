@@ -1,0 +1,14 @@
+{
+  "name": "@fixture/integration-tests",
+  "private": true,
+  "devDependencies": {
+    "@fixture/corpus-protocol": "1.0.0",
+    "@fixture/kernel-release": "1.0.0"
+  },
+  "wrelaReleaseGateDependencies": {
+    "@fixture/wrela": "1.0.0"
+  },
+  "scripts": {
+    "test": "./check"
+  }
+}

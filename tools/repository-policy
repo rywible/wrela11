@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import re
+import tomllib
 from typing import Any
 
 
@@ -26,6 +29,561 @@ MODULE_ORDER = {
 }
 SCOPES = {"production", "release-gate", "test"}
 SURFACES = {"public", "release", "source"}
+SOURCE_SUFFIXES = {
+    ".cjs",
+    ".go",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".py",
+    ".rs",
+    ".ts",
+    ".tsx",
+}
+IGNORED_SOURCE_DIRECTORIES = {
+    ".git",
+    ".venv",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "testdata",
+    "vendor",
+}
+MAX_INSPECTED_SOURCE_FILES = 10_000
+MAX_SOURCE_BYTES = 1_048_576
+MAX_PACKAGE_MANIFESTS = 1_000
+MAX_CARGO_MANIFESTS = 1_000
+MAX_INTEGRATION_FILES = 10_000
+JS_IMPORT = re.compile(
+    r"(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)"
+    r"[\"']([^\"']+)[\"']"
+)
+RUST_SOURCE_REFERENCE = re.compile(
+    r"(?:#\s*\[\s*path\s*=|include(?:_bytes|_str)?!\s*\()\s*"
+    r"[\"']([^\"']+)[\"']"
+)
+GO_SINGLE_IMPORT = re.compile(
+    r"\bimport\s+(?:[A-Za-z_.][A-Za-z0-9_.]*\s+)?[\"`]([^\"`]+)[\"`]"
+)
+GO_IMPORT_BLOCK = re.compile(r"\bimport\s*\((.*?)\)", re.DOTALL)
+GO_QUOTED_IMPORT = re.compile(r"[\"`]([^\"`]+)[\"`]")
+PYTHON_IMPORT = re.compile(
+    r"^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.MULTILINE,
+)
+
+
+class RepositoryInspectionError(Exception):
+    def __init__(self, path: str, expected: str, actual: str) -> None:
+        self.path = path
+        self.expected = expected
+        self.actual = actual
+
+
+def source_scope(path: Path) -> str:
+    module_parts = path.parts[1:]
+    if any(part in {"test", "testdata", "tests"} for part in module_parts):
+        return "test"
+    if any(marker in path.name for marker in (".spec.", ".test.")):
+        return "test"
+    return "production"
+
+
+def source_specifiers(path: Path, text: str) -> list[str]:
+    if path.suffix in {".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"}:
+        return [match.group(1) for match in JS_IMPORT.finditer(text)]
+    if path.suffix == ".rs":
+        return [match.group(1) for match in RUST_SOURCE_REFERENCE.finditer(text)]
+    if path.suffix == ".go":
+        specifiers = [match.group(1) for match in GO_SINGLE_IMPORT.finditer(text)]
+        for block in GO_IMPORT_BLOCK.finditer(text):
+            specifiers.extend(
+                match.group(1) for match in GO_QUOTED_IMPORT.finditer(block.group(1))
+            )
+        return specifiers
+    if path.suffix == ".py":
+        module_names = {
+            "corpus_platform": "corpus-platform",
+            "integration": "integration",
+            "kernel": "kernel",
+            "wrela": "wrela",
+        }
+        return [
+            module_names[match.group(1)]
+            for match in PYTHON_IMPORT.finditer(text)
+            if match.group(1) in module_names
+        ]
+    return []
+
+
+def source_target_module(
+    relative_source: Path, specifier: str
+) -> str | None:
+    if specifier.startswith("."):
+        target_path = Path(
+            os.path.normpath((relative_source.parent / specifier).as_posix())
+        )
+        if target_path.parts and target_path.parts[0] in MODULE_ORDER:
+            return target_path.parts[0]
+        return None
+
+    normalized = specifier.replace("_", "-")
+    if normalized in MODULE_ORDER:
+        return normalized
+    segments = normalized.split("/")
+    if segments and segments[0] in MODULE_ORDER:
+        return segments[0]
+    if "wrela11" in segments:
+        project_index = segments.index("wrela11")
+        if project_index + 1 < len(segments):
+            candidate = segments[project_index + 1]
+            if candidate in MODULE_ORDER:
+                return candidate
+    return None
+
+
+def discovered_dependency_sort_key(
+    edge: dict[str, str],
+) -> tuple[int, int, str, str, str]:
+    return (
+        MODULE_ORDER[edge["from"]],
+        MODULE_ORDER[edge["to"]],
+        edge["scope"],
+        edge["surface"],
+        edge["origin"],
+    )
+
+
+def discover_source_dependencies(repository: Path) -> list[dict[str, str]]:
+    repository = repository.resolve()
+    discoveries: dict[tuple[str, str, str, str, str], dict[str, str]] = {}
+    inspected = 0
+
+    for source_module in MODULE_ORDER:
+        module_root = repository / source_module
+        if not module_root.is_dir():
+            continue
+        candidates = sorted(
+            path
+            for path in module_root.rglob("*")
+            if path.is_file()
+            and path.suffix in SOURCE_SUFFIXES
+            and not IGNORED_SOURCE_DIRECTORIES.intersection(
+                path.relative_to(module_root).parts
+            )
+        )
+        for source in candidates:
+            inspected += 1
+            relative_source = source.relative_to(repository)
+            if inspected > MAX_INSPECTED_SOURCE_FILES:
+                raise RepositoryInspectionError(
+                    relative_source.as_posix(),
+                    f"source-files<={MAX_INSPECTED_SOURCE_FILES}",
+                    str(inspected),
+                )
+            size = source.stat().st_size
+            if size > MAX_SOURCE_BYTES:
+                raise RepositoryInspectionError(
+                    relative_source.as_posix(),
+                    f"source-bytes<={MAX_SOURCE_BYTES}",
+                    str(size),
+                )
+            try:
+                text = source.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as error:
+                raise RepositoryInspectionError(
+                    relative_source.as_posix(),
+                    "utf-8-source",
+                    error.__class__.__name__,
+                ) from error
+            for specifier in source_specifiers(source, text):
+                target_module = source_target_module(relative_source, specifier)
+                if target_module is None:
+                    continue
+                if target_module == source_module:
+                    continue
+                edge = {
+                    "from": source_module,
+                    "to": target_module,
+                    "scope": source_scope(relative_source),
+                    "surface": "source",
+                    "origin": relative_source.as_posix(),
+                }
+                key = (
+                    edge["from"],
+                    edge["to"],
+                    edge["scope"],
+                    edge["surface"],
+                    edge["origin"],
+                )
+                discoveries[key] = edge
+    return sorted(discoveries.values(), key=discovered_dependency_sort_key)
+
+
+def discover_package_dependencies(repository: Path) -> list[dict[str, str]]:
+    repository = repository.resolve()
+    packages: list[tuple[Path, str, dict[str, Any]]] = []
+    package_names: dict[str, tuple[str, str]] = {}
+
+    for owner_module in MODULE_ORDER:
+        module_root = repository / owner_module
+        if not module_root.is_dir():
+            continue
+        manifests = sorted(
+            path
+            for path in module_root.rglob("package.json")
+            if not IGNORED_SOURCE_DIRECTORIES.intersection(
+                path.relative_to(module_root).parts
+            )
+        )
+        for manifest_path in manifests:
+            if len(packages) >= MAX_PACKAGE_MANIFESTS:
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    f"package-manifests<={MAX_PACKAGE_MANIFESTS}",
+                    str(len(packages) + 1),
+                )
+            size = manifest_path.stat().st_size
+            if size > MAX_SOURCE_BYTES:
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    f"manifest-bytes<={MAX_SOURCE_BYTES}",
+                    str(size),
+                )
+            try:
+                package = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    "valid-package-json",
+                    error.__class__.__name__,
+                ) from error
+            if not isinstance(package, dict):
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    "package-json-object",
+                    type(package).__name__,
+                )
+            packages.append((manifest_path, owner_module, package))
+
+            name = package.get("name")
+            if not isinstance(name, str):
+                continue
+            metadata = package.get("wrelaRepositoryPolicy", {})
+            if not isinstance(metadata, dict):
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    "wrelaRepositoryPolicy-object",
+                    type(metadata).__name__,
+                )
+            surface = metadata.get("surface", "source")
+            if surface not in SURFACES:
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    "surface=public|release|source",
+                    str(surface),
+                )
+            if name in package_names:
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    "unique-package-name",
+                    name,
+                )
+            package_names[name] = (owner_module, str(surface))
+
+    discoveries: dict[tuple[str, str, str, str, str], dict[str, str]] = {}
+    sections = {
+        "dependencies": "production",
+        "devDependencies": "test",
+        "optionalDependencies": "production",
+        "peerDependencies": "production",
+        "wrelaReleaseGateDependencies": "release-gate",
+    }
+    for manifest_path, source_module, package in packages:
+        for section, scope in sections.items():
+            dependencies = package.get(section, {})
+            if not isinstance(dependencies, dict):
+                raise RepositoryInspectionError(
+                    manifest_path.relative_to(repository).as_posix(),
+                    f"{section}-object",
+                    type(dependencies).__name__,
+                )
+            for dependency_name, version in sorted(dependencies.items()):
+                target = package_names.get(dependency_name)
+                if target is None and isinstance(version, str) and version.startswith(
+                    ("file:", "link:")
+                ):
+                    dependency_path = version.split(":", 1)[1]
+                    relative_target = Path(
+                        os.path.normpath(
+                            (
+                                manifest_path.parent.relative_to(repository)
+                                / dependency_path
+                            ).as_posix()
+                        )
+                    )
+                    if relative_target.parts and relative_target.parts[0] in MODULE_ORDER:
+                        target = (relative_target.parts[0], "source")
+                if target is None:
+                    continue
+                target_module, surface = target
+                if target_module == source_module:
+                    continue
+                origin = manifest_path.relative_to(repository).as_posix()
+                edge = {
+                    "from": source_module,
+                    "to": target_module,
+                    "scope": scope,
+                    "surface": surface,
+                    "origin": origin,
+                }
+                key = (
+                    edge["from"],
+                    edge["to"],
+                    edge["scope"],
+                    edge["surface"],
+                    edge["origin"],
+                )
+                discoveries[key] = edge
+    return sorted(discoveries.values(), key=discovered_dependency_sort_key)
+
+
+def cargo_dependency_tables(
+    manifest: dict[str, Any],
+) -> list[tuple[dict[str, Any], str]]:
+    tables: list[tuple[dict[str, Any], str]] = []
+    scoped_sections = {
+        "dependencies": "production",
+        "dev-dependencies": "test",
+        "build-dependencies": "production",
+    }
+    for section, scope in scoped_sections.items():
+        value = manifest.get(section, {})
+        if isinstance(value, dict):
+            tables.append((value, scope))
+
+    targets = manifest.get("target", {})
+    if isinstance(targets, dict):
+        for target in targets.values():
+            if not isinstance(target, dict):
+                continue
+            for section, scope in scoped_sections.items():
+                value = target.get(section, {})
+                if isinstance(value, dict):
+                    tables.append((value, scope))
+
+    workspace = manifest.get("workspace", {})
+    if isinstance(workspace, dict):
+        dependencies = workspace.get("dependencies", {})
+        if isinstance(dependencies, dict):
+            tables.append((dependencies, "production"))
+
+    patches = manifest.get("patch", {})
+    if isinstance(patches, dict):
+        for patch_table in patches.values():
+            if isinstance(patch_table, dict):
+                tables.append((patch_table, "production"))
+    replacements = manifest.get("replace", {})
+    if isinstance(replacements, dict):
+        tables.append((replacements, "production"))
+    return tables
+
+
+def discover_cargo_dependencies(repository: Path) -> list[dict[str, str]]:
+    repository = repository.resolve()
+    discoveries: dict[tuple[str, str, str, str, str], dict[str, str]] = {}
+    inspected = 0
+
+    for source_module in MODULE_ORDER:
+        module_root = repository / source_module
+        if not module_root.is_dir():
+            continue
+        manifests = sorted(
+            path
+            for path in module_root.rglob("Cargo.toml")
+            if not IGNORED_SOURCE_DIRECTORIES.intersection(
+                path.relative_to(module_root).parts
+            )
+        )
+        for manifest_path in manifests:
+            inspected += 1
+            relative_manifest = manifest_path.relative_to(repository)
+            if inspected > MAX_CARGO_MANIFESTS:
+                raise RepositoryInspectionError(
+                    relative_manifest.as_posix(),
+                    f"cargo-manifests<={MAX_CARGO_MANIFESTS}",
+                    str(inspected),
+                )
+            size = manifest_path.stat().st_size
+            if size > MAX_SOURCE_BYTES:
+                raise RepositoryInspectionError(
+                    relative_manifest.as_posix(),
+                    f"manifest-bytes<={MAX_SOURCE_BYTES}",
+                    str(size),
+                )
+            try:
+                manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+            except (UnicodeError, tomllib.TOMLDecodeError) as error:
+                raise RepositoryInspectionError(
+                    relative_manifest.as_posix(),
+                    "valid-cargo-toml",
+                    error.__class__.__name__,
+                ) from error
+
+            for dependencies, scope in cargo_dependency_tables(manifest):
+                for specification in dependencies.values():
+                    if not isinstance(specification, dict):
+                        continue
+                    dependency_path = specification.get("path")
+                    if not isinstance(dependency_path, str):
+                        continue
+                    relative_target = Path(
+                        os.path.normpath(
+                            (
+                                manifest_path.parent.relative_to(repository)
+                                / dependency_path
+                            ).as_posix()
+                        )
+                    )
+                    if (
+                        not relative_target.parts
+                        or relative_target.parts[0] not in MODULE_ORDER
+                    ):
+                        continue
+                    target_module = relative_target.parts[0]
+                    if target_module == source_module:
+                        continue
+                    edge = {
+                        "from": source_module,
+                        "to": target_module,
+                        "scope": scope,
+                        "surface": "source",
+                        "origin": relative_manifest.as_posix(),
+                    }
+                    key = (
+                        edge["from"],
+                        edge["to"],
+                        edge["scope"],
+                        edge["surface"],
+                        edge["origin"],
+                    )
+                    discoveries[key] = edge
+    return sorted(discoveries.values(), key=discovered_dependency_sort_key)
+
+
+def discover_repository_dependencies(repository: Path) -> list[dict[str, str]]:
+    discoveries = discover_source_dependencies(repository)
+    discoveries.extend(discover_package_dependencies(repository))
+    discoveries.extend(discover_cargo_dependencies(repository))
+    unique = {
+        (
+            edge["from"],
+            edge["to"],
+            edge["scope"],
+            edge["surface"],
+            edge["origin"],
+        ): edge
+        for edge in discoveries
+    }
+    return sorted(unique.values(), key=discovered_dependency_sort_key)
+
+
+def integration_root_package_is_test_only(path: Path) -> bool:
+    package = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(package, dict) or package.get("private") is not True:
+        return False
+    production_fields = {
+        "bin",
+        "browser",
+        "dependencies",
+        "exports",
+        "files",
+        "main",
+        "module",
+        "optionalDependencies",
+        "peerDependencies",
+        "types",
+        "typesVersions",
+        "workspaces",
+    }
+    if any(package.get(field) for field in production_fields):
+        return False
+    scripts = package.get("scripts", {})
+    if not isinstance(scripts, dict):
+        return False
+    safe_scripts = {"check", "lint", "release-gate", "test", "verify"}
+    return all(script in safe_scripts for script in scripts)
+
+
+def integration_policy_violations(repository: Path) -> list[tuple[str, str]]:
+    repository = repository.resolve()
+    integration_root = repository / "integration"
+    if not integration_root.is_dir():
+        return []
+
+    ignored = IGNORED_SOURCE_DIRECTORIES - {"testdata"}
+    files = sorted(
+        path
+        for path in integration_root.rglob("*")
+        if path.is_file()
+        and not ignored.intersection(path.relative_to(integration_root).parts)
+    )
+    if len(files) > MAX_INTEGRATION_FILES:
+        relative = files[MAX_INTEGRATION_FILES].relative_to(repository).as_posix()
+        raise RepositoryInspectionError(
+            relative,
+            f"integration-files<={MAX_INTEGRATION_FILES}",
+            str(len(files)),
+        )
+
+    allowed_roots = {
+        ".gitignore",
+        "README.md",
+        "check",
+        "deno.json",
+        "deno.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "tsconfig.json",
+        "yarn.lock",
+    }
+    allowed_directories = {
+        "orchestration",
+        "release-evidence",
+        "release-gates",
+        "testdata",
+        "tests",
+    }
+    safe_config_suffixes = {".json", ".jsonc", ".toml", ".yaml", ".yml"}
+    violations: list[tuple[str, str]] = []
+    for path in files:
+        relative = path.relative_to(repository)
+        integration_parts = relative.parts[1:]
+        if not integration_parts:
+            continue
+        if len(integration_parts) == 1:
+            name = integration_parts[0]
+            if name in allowed_roots:
+                continue
+            if name == "package.json":
+                if integration_root_package_is_test_only(path):
+                    continue
+                violations.append((relative.as_posix(), "root-production-manifest"))
+                continue
+            violations.append(
+                (relative.as_posix(), "path-not-test-or-release-orchestration")
+            )
+            continue
+        top = integration_parts[0]
+        if top in allowed_directories:
+            continue
+        if top == "config" and path.suffix in safe_config_suffixes:
+            continue
+        violations.append(
+            (relative.as_posix(), "path-not-test-or-release-orchestration")
+        )
+    return violations
 
 
 def dependency_manifest_error(
@@ -115,6 +673,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--changed-path", action="append", default=[])
     parser.add_argument("--changed-paths-file", type=Path)
     parser.add_argument("--exceptional-cross-boundary-migration", action="store_true")
+    parser.add_argument("--pull-request-number", type=int)
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--repository", type=Path, default=Path("."))
     return parser.parse_args()
@@ -127,14 +686,26 @@ def classify_path(path: str) -> dict[str, str | bool]:
     classification = "shared-guidance" if module == "shared" else module
     if path.startswith("kernel/releases/"):
         classification = "kernel-release"
-    elif path.startswith("kernel/docs/checker-contract-") or path.startswith(
-        "kernel/testdata/checker-contract-"
+    elif (
+        path.startswith("kernel/foundation/")
+        or path.startswith("kernel/docs/foundation-")
+        or path.startswith("kernel/testdata/f0-03-")
+        or path.startswith("kernel/testdata/foundation-")
+        or path == "kernel/tests/generate-f0-03-vectors.py"
+    ):
+        classification = "kernel-foundation"
+    elif (
+        path.startswith("kernel/docs/checker-contract-")
+        or path.startswith("kernel/testdata/")
+        or path.startswith("kernel/tests/generate-f0-")
+        or path
+        in {
+            "kernel/tests/audit-contract-coverage.py",
+            "kernel/tests/contract-candidate.sh",
+            "kernel/tests/generate-rule-mode-pairs.py",
+        }
     ):
         classification = "kernel-contract"
-    elif path.startswith("kernel/foundation/") or path in {
-        "kernel/tests/generate-f0-03-vectors.py",
-    }:
-        classification = "kernel-foundation"
     elif module == "kernel":
         classification = "kernel-implementation"
     elif path == "corpus-platform/kernel.lock":
@@ -152,6 +723,120 @@ def change_sort_key(change: dict[str, str | bool]) -> tuple[int, str]:
         MODULE_ORDER.get(str(change["module"]), len(MODULE_ORDER)),
         str(change["path"]),
     )
+
+
+def exceptional_migration_declaration(
+    repository: Path,
+    changes: list[dict[str, str | bool]],
+    pull_request_number: int | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    declaration_paths = sorted(
+        str(change["path"])
+        for change in changes
+        if str(change["path"]).startswith("policy/exceptions/")
+        and str(change["path"]).endswith(".json")
+    )
+    if not declaration_paths:
+        return None, "code=exceptional-cross-boundary-migration-declaration-required"
+    if len(declaration_paths) != 1:
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-count "
+            f"expected=1 actual={len(declaration_paths)}",
+        )
+
+    declaration_path = declaration_paths[0]
+    try:
+        declaration = json.loads(
+            (repository / declaration_path).read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-invalid "
+            f"declaration={declaration_path} actual={error.__class__.__name__}",
+        )
+    if not isinstance(declaration, dict):
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-invalid "
+            f"declaration={declaration_path} path=$ expected=object",
+        )
+
+    required = {
+        "version": int,
+        "kind": str,
+        "pull_request": int,
+        "kernel_release_prefix": str,
+        "platform_lock": str,
+        "reason": str,
+    }
+    for field, expected_type in required.items():
+        value = declaration.get(field)
+        if type(value) is not expected_type:
+            return (
+                None,
+                "code=exceptional-cross-boundary-migration-declaration-invalid "
+                f"declaration={declaration_path} path={field} "
+                f"expected={expected_type.__name__}",
+            )
+    if declaration["version"] != 1 or declaration["kind"] != (
+        "kernel-release-platform-adoption"
+    ):
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-invalid "
+            f"declaration={declaration_path} path=version-or-kind",
+        )
+    if declaration["pull_request"] <= 0 or not declaration["reason"].strip():
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-invalid "
+            f"declaration={declaration_path} path=pull_request-or-reason",
+        )
+    release_prefix = declaration["kernel_release_prefix"]
+    if (
+        not release_prefix.startswith("kernel/releases/")
+        or not release_prefix.endswith("/")
+        or ".." in Path(release_prefix).parts
+    ):
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-declaration-invalid "
+            f"declaration={declaration_path} path=kernel_release_prefix",
+        )
+    release_paths = [
+        str(change["path"])
+        for change in changes
+        if change["class"] == "kernel-release"
+    ]
+    if not release_paths or any(
+        not release_path.startswith(release_prefix)
+        for release_path in release_paths
+    ):
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-release-mismatch "
+            f"declaration={declaration_path}",
+        )
+    if declaration["platform_lock"] != "corpus-platform/kernel.lock":
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-lock-mismatch "
+            f"declaration={declaration_path}",
+        )
+    if (
+        pull_request_number is not None
+        and declaration["pull_request"] != pull_request_number
+    ):
+        return (
+            None,
+            "code=exceptional-cross-boundary-migration-pr-mismatch "
+            f"declaration={declaration_path} expected={pull_request_number} "
+            f"actual={declaration['pull_request']}",
+        )
+    declaration["path"] = declaration_path
+    return declaration, None
 
 
 def main() -> int:
@@ -183,6 +868,10 @@ def main() -> int:
         return 2
 
     allowed = True
+    declared_edges = {
+        (edge["from"], edge["to"], edge["scope"], edge["surface"])
+        for edge in manifest["dependencies"]
+    }
     for edge in sorted(manifest["dependencies"], key=dependency_sort_key):
         reason = dependency_reason(edge)
         edge_allowed = reason is None
@@ -195,6 +884,32 @@ def main() -> int:
         if reason is not None:
             diagnostic += f" reason={reason}"
         print(diagnostic)
+
+    try:
+        discovered_edges = discover_repository_dependencies(args.repository)
+    except RepositoryInspectionError as error:
+        print(
+            "policy invalid code=repository-inspection "
+            f"path={error.path} expected={error.expected} actual={error.actual}"
+        )
+        print("result invalid")
+        return 2
+    for edge in discovered_edges:
+        key = (edge["from"], edge["to"], edge["scope"], edge["surface"])
+        if key in declared_edges:
+            continue
+        allowed = False
+        policy_reason = dependency_reason(edge)
+        reason = (
+            "undeclared-cross-module-reference"
+            if policy_reason is None
+            else "undeclared-and-forbidden-cross-module-reference"
+        )
+        print(
+            f"dependency forbidden edge={edge['from']}->{edge['to']} "
+            f"scope={edge['scope']} surface={edge['surface']} "
+            f"reason={reason} origin={edge['origin']}"
+        )
 
     changes = sorted(
         (classify_path(path) for path in set(args.changed_path)),
@@ -213,31 +928,85 @@ def main() -> int:
         "platform-kernel-adoption",
     }.issubset(change_classes):
         if args.exceptional_cross_boundary_migration:
-            print(
-                "policy allowed "
-                "code=exceptional-cross-boundary-migration-declared "
-                "edge=kernel-release->platform-kernel-adoption"
+            declaration, declaration_error = exceptional_migration_declaration(
+                args.repository,
+                changes,
+                args.pull_request_number,
             )
+            if declaration_error is not None:
+                allowed = False
+                print(
+                    "policy forbidden "
+                    f"{declaration_error} "
+                    "edge=kernel-release->platform-kernel-adoption"
+                )
+            else:
+                assert declaration is not None
+                print(
+                    "policy allowed "
+                    "code=exceptional-cross-boundary-migration-declared "
+                    f"declaration={declaration['path']} "
+                    f"pull-request={declaration['pull_request']}"
+                )
+        elif args.pull_request_number is not None:
+            declaration, declaration_error = exceptional_migration_declaration(
+                args.repository,
+                changes,
+                args.pull_request_number,
+            )
+            allowed = False
+            if declaration_error is None:
+                assert declaration is not None
+                print(
+                    "policy forbidden "
+                    "code=exceptional-cross-boundary-migration-label-required "
+                    f"declaration={declaration['path']} "
+                    f"pull-request={declaration['pull_request']}"
+                )
+            else:
+                print(
+                    "policy forbidden "
+                    "code=kernel-release-and-platform-adoption-must-be-separate "
+                    "edge=kernel-release->platform-kernel-adoption"
+                )
         else:
-            allowed = False
-            print(
-                "policy forbidden "
-                "code=kernel-release-and-platform-adoption-must-be-separate "
-                "edge=kernel-release->platform-kernel-adoption"
+            declaration, declaration_error = exceptional_migration_declaration(
+                args.repository,
+                changes,
+                None,
             )
+            if declaration_error is None:
+                assert declaration is not None
+                print(
+                    "policy allowed "
+                    "code=persisted-exceptional-cross-boundary-migration "
+                    f"declaration={declaration['path']} "
+                    f"pull-request={declaration['pull_request']}"
+                )
+            else:
+                allowed = False
+                print(
+                    "policy forbidden "
+                    "code=kernel-release-and-platform-adoption-must-be-separate "
+                    "edge=kernel-release->platform-kernel-adoption"
+                )
 
-    for production_root in ("apps", "lib", "packages", "src"):
-        root = args.repository / "integration" / production_root
-        if not root.exists():
-            continue
-        for candidate in sorted(path for path in root.rglob("*") if path.is_file()):
-            allowed = False
-            relative_path = candidate.relative_to(args.repository).as_posix()
-            print(
-                "policy forbidden "
-                "code=integration-production-implementation "
-                f"path={relative_path}"
-            )
+    try:
+        integration_violations = integration_policy_violations(args.repository)
+    except RepositoryInspectionError as error:
+        print(
+            "policy invalid code=repository-inspection "
+            f"path={error.path} expected={error.expected} actual={error.actual}"
+        )
+        print("result invalid")
+        return 2
+    for relative_path, reason in integration_violations:
+        allowed = False
+        print(
+            "policy forbidden "
+            "code=integration-production-implementation "
+            f"path={relative_path} reason={reason}"
+        )
 
     affected_modules: set[str] = set()
     for change in changes:

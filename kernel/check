@@ -9,3 +9,4 @@ rustc --edition=2021 "$repo/checkers/rust/main.rs" -o "$build_dir/wrela-check-ru
 CGO_ENABLED=0 go build -o "$build_dir/wrela-check-go" "$repo/checkers/go/main.go"
 "$repo/tests/conformance.sh" "$build_dir"
 "$repo/tests/contract-candidate.sh" "$build_dir" "$build_dir/wrela-check-rust" "$build_dir/wrela-check-go"
+"$repo/tests/release.sh" "$build_dir"

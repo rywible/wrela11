@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""Build and publish immutable local Wrela kernel release bundles."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+KERNEL = pathlib.Path(__file__).resolve().parent
+WORKSPACE = KERNEL.parent
+BUNDLE_DOMAIN = b"WRELA-KERNEL-RELEASE-BUNDLE-V1\0"
+VECTOR_DOMAIN = b"WRELA-KERNEL-CONFORMANCE-VECTORS-V1\0"
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def fail(message: str) -> None:
+    raise ReleaseError(message)
+
+
+def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    except FileNotFoundError as error:
+        fail(f"required release tool is unavailable: {args[0]}")
+    except subprocess.CalledProcessError as error:
+        stderr = error.stderr.decode("utf-8", "replace").strip()
+        fail(f"release command failed ({' '.join(args)}): {stderr or f'exit {error.returncode}'}")
+    raise AssertionError("unreachable")
+
+
+def sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def digest_paths(domain: bytes, root: pathlib.Path, paths: list[pathlib.Path]) -> str:
+    digest = hashlib.sha256(domain)
+    for path in sorted(paths, key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        content = path.read_bytes()
+        mode = stat.S_IMODE(path.stat().st_mode)
+        digest.update(len(relative).to_bytes(4, "big"))
+        digest.update(relative)
+        digest.update(mode.to_bytes(2, "big"))
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def tree_digest(root: pathlib.Path) -> str:
+    paths = [path for path in root.rglob("*") if path.is_file() and not path.is_symlink()]
+    return digest_paths(BUNDLE_DOMAIN, root, paths)
+
+
+def path_state(path: pathlib.Path) -> dict[str, object]:
+    if not path.exists() and not path.is_symlink():
+        return {"kind": "absent"}
+    if path.is_symlink():
+        return {"kind": "symlink", "target": os.readlink(path)}
+    if path.is_file():
+        return {"kind": "file", "sha256": sha256(path), "size": path.stat().st_size}
+    if path.is_dir():
+        return {"kind": "directory", "sha256": tree_digest(path)}
+    return {"kind": "other"}
+
+
+def git_files(revision: str) -> list[tuple[str, str]]:
+    result = run(["git", "ls-tree", "-r", "-z", revision, "--", "kernel"], cwd=WORKSPACE)
+    entries: list[tuple[str, str]] = []
+    for raw in result.stdout.split(b"\0"):
+        if not raw:
+            continue
+        metadata, path = raw.split(b"\t", 1)
+        mode, kind, _identity = metadata.decode("ascii").split(" ")
+        if kind == "blob":
+            entries.append((mode, path.decode("utf-8")))
+    if not entries:
+        fail(f"source revision does not contain kernel files: {revision}")
+    return entries
+
+
+def extract_kernel(revision: str, destination: pathlib.Path) -> None:
+    for mode, source_path in git_files(revision):
+        relative = pathlib.PurePosixPath(source_path).relative_to("kernel")
+        target = destination.joinpath(*relative.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(run(["git", "show", f"{revision}:{source_path}"], cwd=WORKSPACE).stdout)
+        target.chmod(0o755 if mode == "100755" else 0o644)
+
+
+def json_write(path: pathlib.Path, value: object, executable: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.chmod(0o755 if executable else 0o644)
+
+
+def parse_candidate(record: pathlib.Path, spec: pathlib.Path) -> dict[str, object]:
+    fields: dict[str, str] = {}
+    for line in record.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition(": ")
+        if not separator or key in fields:
+            fail(f"malformed Checker Contract candidate record: {line!r}")
+        fields[key] = value
+    required = {
+        "checker-contract-record-version",
+        "contract-version",
+        "normative-spec-sha256",
+        "foundation-root",
+        "conformance-corpus-version",
+        "adversarial-seed",
+        "adversarial-cases",
+        "adversarial-corpus-sha256",
+        "required-checkers",
+        "complete-replay-command",
+        "change-policy",
+        "checker-contract-identity",
+    }
+    if set(fields) != required:
+        fail("Checker Contract candidate record has an unexpected field set")
+    if fields["normative-spec-sha256"] != sha256(spec):
+        fail("Checker Contract candidate record does not bind the normative specification")
+    lines = record.read_bytes().splitlines(keepends=True)
+    preimage = b"".join(line for line in lines if not line.startswith(b"checker-contract-identity: "))
+    calculated = hashlib.sha256(b"WRELA-CHECKER-CONTRACT-ID-V1\0" + preimage).hexdigest()
+    if fields["checker-contract-identity"] != calculated:
+        fail("Checker Contract candidate identity does not match its declared inputs")
+    return {
+        "checker_contract_id": fields["checker-contract-identity"],
+        "foundation_root": fields["foundation-root"],
+        "process_protocol_version": int(fields["contract-version"]),
+        "conformance_corpus_version": int(fields["conformance-corpus-version"]),
+        "normative_spec_sha256": fields["normative-spec-sha256"],
+        "adversarial": {
+            "seed": fields["adversarial-seed"],
+            "cases": int(fields["adversarial-cases"]),
+            "corpus_sha256": fields["adversarial-corpus-sha256"],
+        },
+    }
+
+
+def compiler_identity(command: list[str]) -> str:
+    return run(command).stdout.decode("utf-8", "strict").strip()
+
+
+def rust_linker_identity(linker: str) -> str:
+    resolved = shutil.which(linker)
+    if resolved is None and linker == "rust-lld":
+        sysroot = pathlib.Path(compiler_identity(["rustc", "--print", "sysroot"]))
+        host = next(
+            line.split(": ", 1)[1]
+            for line in compiler_identity(["rustc", "--version", "--verbose"]).splitlines()
+            if line.startswith("host: ")
+        )
+        candidate = sysroot / "lib" / "rustlib" / host / "bin" / linker
+        if candidate.is_file():
+            resolved = os.fspath(candidate)
+    if resolved is None:
+        fail(f"required release linker is unavailable: {linker}")
+    arguments = [resolved, "--version"]
+    if linker == "rust-lld":
+        arguments = [resolved, "-flavor", "gnu", "--version"]
+    return compiler_identity(arguments)
+
+
+def build_target(stage: pathlib.Path, target: dict[str, object]) -> dict[str, object]:
+    name = str(target["name"])
+    artifact_dir = stage / "artifacts" / name
+    evidence_dir = stage / "build-evidence" / name
+    artifact_dir.mkdir(parents=True)
+    evidence_dir.mkdir(parents=True)
+    rust_source = stage / "compatibility" / "kernel" / "checkers" / "rust" / "main.rs"
+    go_source = stage / "compatibility" / "kernel" / "checkers" / "go" / "main.go"
+
+    rust_artifact = artifact_dir / "wrela-check-rust"
+    rust_command = [
+        "rustc",
+        "--edition=2021",
+        "--target",
+        str(target["rust_target"]),
+        "-C",
+        "opt-level=2",
+        "-C",
+        "codegen-units=1",
+        "-C",
+        "panic=abort",
+        "-C",
+        "strip=symbols",
+        "--remap-path-prefix",
+        f"{stage}=/wrela-kernel-release",
+    ]
+    linker = target.get("rust_linker")
+    if linker:
+        rust_command.extend(["-C", f"linker={linker}"])
+    rust_command.extend([os.fspath(rust_source), "-o", os.fspath(rust_artifact)])
+    run(rust_command)
+    rust_artifact.chmod(0o755)
+    rust_toolchain = {
+        "compiler": "rustc",
+        "identity": compiler_identity(["rustc", "--version", "--verbose"]),
+        "target": target["rust_target"],
+    }
+    if linker:
+        rust_toolchain["linker"] = str(linker)
+        rust_toolchain["linker_identity"] = rust_linker_identity(str(linker))
+    rust_evidence = {
+        "command": [
+            argument.replace(os.fspath(stage), "/wrela-kernel-release") for argument in rust_command
+        ],
+        "source": "compatibility/kernel/checkers/rust/main.rs",
+        "source_sha256": sha256(rust_source),
+        "toolchain": rust_toolchain,
+    }
+    json_write(evidence_dir / "rust.json", rust_evidence)
+
+    go_artifact = artifact_dir / "wrela-check-go"
+    go_command = [
+        "go",
+        "build",
+        "-trimpath",
+        "-buildvcs=false",
+        "-ldflags=-buildid=",
+        "-o",
+        os.fspath(go_artifact),
+        os.fspath(go_source),
+    ]
+    go_environment = os.environ.copy()
+    go_environment.update(
+        {"CGO_ENABLED": "0", "GOOS": str(target["goos"]), "GOARCH": str(target["goarch"])}
+    )
+    run(go_command, env=go_environment)
+    go_artifact.chmod(0o755)
+    go_toolchain = {
+        "compiler": "go",
+        "identity": compiler_identity(["go", "version"]),
+        "goos": target["goos"],
+        "goarch": target["goarch"],
+        "cgo_enabled": "0",
+    }
+    go_evidence = {
+        "command": [
+            argument.replace(os.fspath(stage), "/wrela-kernel-release") for argument in go_command
+        ],
+        "environment": {
+            "CGO_ENABLED": "0",
+            "GOOS": target["goos"],
+            "GOARCH": target["goarch"],
+        },
+        "source": "compatibility/kernel/checkers/go/main.go",
+        "source_sha256": sha256(go_source),
+        "toolchain": go_toolchain,
+    }
+    json_write(evidence_dir / "go.json", go_evidence)
+
+    def artifact_record(path: pathlib.Path, language: str, evidence: str, toolchain: object) -> dict[str, object]:
+        return {
+            "build_evidence": evidence,
+            "language": language,
+            "path": path.relative_to(stage).as_posix(),
+            "sha256": sha256(path),
+            "size": path.stat().st_size,
+            "toolchain": toolchain,
+        }
+
+    return {
+        "architecture": target["architecture"],
+        "operating_system": target["operating_system"],
+        "purpose": target["purpose"],
+        "required_checkers": {
+            "rust": artifact_record(
+                rust_artifact, "rust", f"build-evidence/{name}/rust.json", rust_toolchain
+            ),
+            "go": artifact_record(go_artifact, "go", f"build-evidence/{name}/go.json", go_toolchain),
+        },
+    }
+
+
+def regular_file_records(stage: pathlib.Path) -> list[dict[str, object]]:
+    records: list[dict[str, object]] = []
+    for path in sorted(stage.rglob("*"), key=lambda item: item.relative_to(stage).as_posix()):
+        if not path.is_file() or path.is_symlink() or path.name == "manifest.json":
+            continue
+        records.append(
+            {
+                "mode": format(stat.S_IMODE(path.stat().st_mode), "04o"),
+                "path": path.relative_to(stage).as_posix(),
+                "sha256": sha256(path),
+                "size": path.stat().st_size,
+            }
+        )
+    return records
+
+
+def local_target_name() -> str:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if system == "darwin" and machine in {"arm64", "aarch64"}:
+        return "darwin-arm64"
+    if system == "linux" and machine in {"arm64", "aarch64"}:
+        return "linux-arm64"
+    return f"{system}-{machine}"
+
+
+def replay_header(stage: pathlib.Path, target: str, host: str) -> bytes:
+    artifact_root = stage / "artifacts" / target
+    return (
+        "wrela-kernel-replay-evidence/v1\n"
+        f"target: {target}\n"
+        f"rust-artifact-sha256: {sha256(artifact_root / 'wrela-check-rust')}\n"
+        f"go-artifact-sha256: {sha256(artifact_root / 'wrela-check-go')}\n"
+        f"host: {host}\n"
+        "result: passed\n"
+        "---\n"
+    ).encode("utf-8")
+
+
+def replay_record(stage: pathlib.Path, target: str, content: bytes) -> dict[str, object]:
+    evidence = stage / "replay-evidence" / f"{target}.txt"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_bytes(content)
+    evidence.chmod(0o644)
+    return {
+        "path": evidence.relative_to(stage).as_posix(),
+        "sha256": sha256(evidence),
+        "status": "passed",
+        "target": target,
+    }
+
+
+def complete_replay(stage: pathlib.Path, target: str) -> dict[str, object]:
+    artifact_root = stage / "artifacts" / target
+    compatibility = stage / "compatibility" / "kernel"
+    environment = os.environ.copy()
+    environment["WRELA_RUST_CHECKER"] = os.fspath(artifact_root / "wrela-check-rust")
+    environment["WRELA_GO_CHECKER"] = os.fspath(artifact_root / "wrela-check-go")
+    with tempfile.TemporaryDirectory(prefix=".replay-", dir=stage) as temporary:
+        commands = (
+            [os.fspath(compatibility / "tests" / "conformance.sh"), temporary],
+            [
+                os.fspath(compatibility / "tests" / "contract-candidate.sh"),
+                temporary,
+                os.fspath(artifact_root / "wrela-check-rust"),
+                os.fspath(artifact_root / "wrela-check-go"),
+            ],
+        )
+        transcript = bytearray()
+        for command in commands:
+            result = run(command, env=environment)
+            transcript.extend(result.stdout)
+            if result.stderr:
+                transcript.extend(b"stderr:\n")
+                transcript.extend(result.stderr)
+        normalized = bytes(transcript).replace(os.fsencode(temporary), b"/wrela-kernel-release/replay")
+    host = f"{platform.system()} {platform.machine()}"
+    return replay_record(stage, target, replay_header(stage, target, host) + normalized)
+
+
+def retain_replay_evidence(
+    stage: pathlib.Path,
+    built_targets: dict[str, object],
+    retained: object,
+    existing: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    if not isinstance(retained, list):
+        fail("retained replay evidence must be an array")
+    seen = {str(record["target"]) for record in existing}
+    records = list(existing)
+    required_markers = (
+        "result: passed\n",
+        "conformance: canonical and distinct Proof identities agree\n",
+        "conformance: hostile Proof bytes rejected identically\n",
+        "conformance: clean independent cold replay reproduces every content identity and ordered Corpus Root\n",
+        "conformance: Checker Contract candidate identity=",
+    )
+    for item in retained:
+        if not isinstance(item, dict) or set(item) != {"path", "target"}:
+            fail("retained replay evidence entry has an invalid field set")
+        target = str(item["target"])
+        if target not in built_targets or target in seen:
+            fail(f"retained replay evidence has an invalid target: {target}")
+        relative = pathlib.PurePosixPath(str(item["path"]))
+        if relative.is_absolute() or ".." in relative.parts:
+            fail(f"retained replay evidence leaves the kernel module: {item['path']}")
+        source = KERNEL.joinpath(*relative.parts)
+        try:
+            content = source.read_bytes()
+            text = content.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            fail(f"cannot read retained replay evidence for {target}: {error}")
+        checkers = built_targets[target]["required_checkers"]
+        required = (
+            f"target: {target}\n",
+            f"rust-artifact-sha256: {checkers['rust']['sha256']}\n",
+            f"go-artifact-sha256: {checkers['go']['sha256']}\n",
+            *required_markers,
+        )
+        for marker in required:
+            if marker not in text:
+                fail(f"retained replay evidence for {target} is missing: {marker.strip()}")
+        records.append(replay_record(stage, target, content))
+        seen.add(target)
+    if seen != set(built_targets):
+        missing = ",".join(sorted(set(built_targets) - seen))
+        fail(f"complete replay evidence is missing for release targets: {missing}")
+    return sorted(records, key=lambda record: str(record["target"]))
+
+
+def publish(definition_path: pathlib.Path, registry: pathlib.Path) -> None:
+    definition = json.loads(definition_path.read_text(encoding="utf-8"))
+    if definition.get("schema") != "wrela-kernel-release-definition/v1":
+        fail("unsupported kernel release definition schema")
+    release_version = definition.get("release_version")
+    source_revision = definition.get("source_revision")
+    if not isinstance(release_version, str) or not release_version.startswith("kernel-v"):
+        fail("release version must use the kernel-v version line")
+    if not isinstance(source_revision, str) or len(source_revision) != 40:
+        fail("release source revision must be a full Git object identity")
+    targets = definition.get("targets")
+    if not isinstance(targets, list) or not targets:
+        fail("release definition must declare at least one target")
+    names = [target.get("name") for target in targets if isinstance(target, dict)]
+    if len(names) != len(targets) or len(set(names)) != len(names):
+        fail("release target names must be unique")
+
+    guards: list[dict[str, object]] = []
+    for guard in definition.get("publication_guards", []):
+        relative = pathlib.PurePosixPath(guard["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            fail(f"publication guard leaves the workspace: {guard['path']}")
+        guards.append(
+            {
+                "name": guard["name"],
+                "path": relative.as_posix(),
+                "before": path_state(WORKSPACE.joinpath(*relative.parts)),
+            }
+        )
+
+    registry = registry.resolve()
+    registry.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".publish-", dir=registry) as temporary:
+        stage = pathlib.Path(temporary) / "bundle"
+        stage.mkdir()
+        compatibility = stage / "compatibility" / "kernel"
+        extract_kernel(source_revision, compatibility)
+        (stage / "source-revision.txt").write_text(source_revision + "\n", encoding="ascii")
+
+        compatibility_record = parse_candidate(
+            compatibility / "docs" / "checker-contract-v1-candidate.txt",
+            compatibility / "docs" / "checker-contract-v1.md",
+        )
+        vector_paths = [
+            path
+            for root in (compatibility / "testdata", compatibility / "tests")
+            for path in root.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        ]
+        compatibility_record["conformance_vector_digest"] = "sha256:" + digest_paths(
+            VECTOR_DOMAIN, compatibility, vector_paths
+        )
+        compatibility_record["candidate_record"] = (
+            "compatibility/kernel/docs/checker-contract-v1-candidate.txt"
+        )
+        compatibility_record["normative_spec"] = (
+            "compatibility/kernel/docs/checker-contract-v1.md"
+        )
+
+        built_targets = {str(target["name"]): build_target(stage, target) for target in targets}
+
+        replay_target = local_target_name()
+        if replay_target not in built_targets:
+            fail(f"release has no runnable target for complete replay on this host: {replay_target}")
+        replay_evidence = retain_replay_evidence(
+            stage,
+            built_targets,
+            definition.get("retained_replay_evidence", []),
+            [complete_replay(stage, replay_target)],
+        )
+        shutil.copy2(KERNEL / "verify-release", stage / "verify-release")
+        (stage / "verify-release").chmod(0o755)
+        shutil.copy2(KERNEL / "replay-release", stage / "replay")
+        (stage / "replay").chmod(0o755)
+        shutil.copy2(KERNEL / "docs" / "kernel-release-v1.md", stage / "README.md")
+        (stage / "README.md").chmod(0o644)
+
+        for guard in guards:
+            relative = pathlib.PurePosixPath(str(guard["path"]))
+            guard["after"] = path_state(WORKSPACE.joinpath(*relative.parts))
+            guard["unchanged"] = guard["before"] == guard["after"]
+            if not guard["unchanged"]:
+                fail(f"release publication changed protected state: {guard['name']}")
+        publication = {
+            "schema": "wrela-kernel-publication-evidence/v1",
+            "release_version": release_version,
+            "source_revision": source_revision,
+            "guards": guards,
+        }
+        json_write(stage / "publication-evidence.json", publication)
+
+        manifest = {
+            "schema": "wrela-kernel-release/v1",
+            "release_version": release_version,
+            "source_revision": source_revision,
+            "compatibility": compatibility_record,
+            "targets": built_targets,
+            "complete_replay": {
+                "available_targets": sorted(built_targets),
+                "command": "./replay TARGET",
+                "published_evidence": replay_evidence,
+                "scope": [
+                    "complete Checker Contract",
+                    "cold and warm Certified Corpus State replay",
+                    "malformed and hostile inputs",
+                    "accepted and rejected conformance vectors",
+                ],
+            },
+            "public_process_boundary": "README.md",
+            "publication_evidence": "publication-evidence.json",
+            "files": regular_file_records(stage),
+        }
+        json_write(stage / "manifest.json", manifest)
+        bundle_digest = tree_digest(stage)
+        destination = registry / release_version / bundle_digest
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            if tree_digest(destination) != bundle_digest:
+                fail(f"immutable release destination is corrupt: {destination}")
+            print(
+                f"PUBLISHED version={release_version} digest=sha256:{bundle_digest} path={destination}"
+            )
+            return
+        os.replace(stage, destination)
+        print(f"PUBLISHED version={release_version} digest=sha256:{bundle_digest} path={destination}")
+
+
+def fetch(
+    registry: pathlib.Path,
+    release_version: str,
+    release_digest: str,
+    destination: pathlib.Path,
+) -> None:
+    if (
+        not release_version.startswith("kernel-v")
+        or "/" in release_version
+        or release_version in {"kernel-v", "kernel-vlatest"}
+    ):
+        fail("fetch version must be an explicit immutable kernel-v version")
+    if not release_digest.startswith("sha256:") or len(release_digest) != 71:
+        fail("fetch digest must be sha256 plus 64 lowercase hexadecimal digits")
+    digest_hex = release_digest.removeprefix("sha256:")
+    if any(character not in "0123456789abcdef" for character in digest_hex):
+        fail("fetch digest is not canonical lowercase hexadecimal")
+    source = registry.resolve() / release_version / digest_hex
+    if not source.is_dir() or source.is_symlink():
+        fail(f"immutable release does not exist: version={release_version} digest={release_digest}")
+    destination = destination.resolve()
+    if destination.exists() or destination.is_symlink():
+        fail(f"fetch destination already exists: {destination}")
+    run(
+        [os.fspath(KERNEL / "verify-release"), os.fspath(source), release_version, release_digest]
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(source, destination, symlinks=False, copy_function=shutil.copy2)
+    except OSError as error:
+        fail(f"could not fetch immutable release: {error}")
+    try:
+        run(
+            [
+                os.fspath(KERNEL / "verify-release"),
+                os.fspath(destination),
+                release_version,
+                release_digest,
+            ]
+        )
+    except ReleaseError:
+        shutil.rmtree(destination)
+        raise
+    print(f"FETCHED version={release_version} digest={release_digest} path={destination}")
+
+
+def parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(description=__doc__)
+    commands = argument_parser.add_subparsers(dest="command", required=True)
+    publish_parser = commands.add_parser("publish", help="build and publish an immutable release")
+    publish_parser.add_argument("--definition", required=True, type=pathlib.Path)
+    publish_parser.add_argument("--registry", required=True, type=pathlib.Path)
+    fetch_parser = commands.add_parser("fetch", help="fetch one immutable version-and-digest release")
+    fetch_parser.add_argument("--registry", required=True, type=pathlib.Path)
+    fetch_parser.add_argument("--version", required=True)
+    fetch_parser.add_argument("--digest", required=True)
+    fetch_parser.add_argument("--destination", required=True, type=pathlib.Path)
+    return argument_parser
+
+
+def main() -> int:
+    arguments = parser().parse_args()
+    try:
+        if arguments.command == "publish":
+            publish(arguments.definition.resolve(), arguments.registry)
+        elif arguments.command == "fetch":
+            fetch(arguments.registry, arguments.version, arguments.digest, arguments.destination)
+        else:
+            raise AssertionError(arguments.command)
+    except (ReleaseError, OSError, ValueError, json.JSONDecodeError) as error:
+        print(f"release: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

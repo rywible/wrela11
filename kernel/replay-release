@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Run the complete Checker Contract replay through released executables."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import tempfile
+
+
+def host_target() -> str:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if system == "darwin" and machine in {"arm64", "aarch64"}:
+        return "darwin-arm64"
+    if system == "linux" and machine in {"arm64", "aarch64"}:
+        return "linux-arm64"
+    return f"{system}-{machine}"
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("usage: replay TARGET", file=sys.stderr)
+        return 2
+    target = sys.argv[1]
+    actual = host_target()
+    if target != actual:
+        print(f"replay: target is not runnable on this host: requested={target} host={actual}", file=sys.stderr)
+        return 1
+    bundle = pathlib.Path(__file__).resolve().parent
+    try:
+        manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+        target_record = manifest["targets"][target]
+        rust = bundle / target_record["required_checkers"]["rust"]["path"]
+        go = bundle / target_record["required_checkers"]["go"]["path"]
+    except (OSError, KeyError, json.JSONDecodeError) as error:
+        print(f"replay: invalid release manifest: {error}", file=sys.stderr)
+        return 1
+    compatibility = bundle / "compatibility" / "kernel"
+    environment = os.environ.copy()
+    environment["WRELA_RUST_CHECKER"] = os.fspath(rust)
+    environment["WRELA_GO_CHECKER"] = os.fspath(go)
+    with tempfile.TemporaryDirectory(prefix="wrela-release-replay.") as temporary:
+        commands = (
+            [os.fspath(compatibility / "tests" / "conformance.sh"), temporary],
+            [
+                os.fspath(compatibility / "tests" / "contract-candidate.sh"),
+                temporary,
+                os.fspath(rust),
+                os.fspath(go),
+            ],
+        )
+        for command in commands:
+            result = subprocess.run(command, env=environment)
+            if result.returncode != 0:
+                print(f"replay: complete suite failed with exit {result.returncode}", file=sys.stderr)
+                return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

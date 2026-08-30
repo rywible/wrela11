@@ -1,0 +1,28 @@
+{
+  "command": [
+    "rustc",
+    "--edition=2021",
+    "--target",
+    "aarch64-apple-darwin",
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "panic=abort",
+    "-C",
+    "strip=symbols",
+    "--remap-path-prefix",
+    "/wrela-kernel-release=/wrela-kernel-release",
+    "/wrela-kernel-release/compatibility/kernel/checkers/rust/main.rs",
+    "-o",
+    "/wrela-kernel-release/artifacts/darwin-arm64/wrela-check-rust"
+  ],
+  "source": "compatibility/kernel/checkers/rust/main.rs",
+  "source_sha256": "bd1d056b8ad8968de1c1610e4ced97eff5b572807fab046d1dcc1f3d90825111",
+  "toolchain": {
+    "compiler": "rustc",
+    "identity": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6",
+    "target": "aarch64-apple-darwin"
+  }
+}

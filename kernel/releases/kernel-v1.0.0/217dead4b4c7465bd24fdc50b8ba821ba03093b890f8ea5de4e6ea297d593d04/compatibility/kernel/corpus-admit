@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Black-box coordinator for unanimous Corpus Admission."""
+
+import fcntl
+import hashlib
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+MAGIC = b"WRCS\x00\x01\x01"
+GENESIS = hashlib.sha256(b"").digest()
+RESPONSE = re.compile(
+    r"PROPOSE claim=([0-9a-f]{64}) proof=([0-9a-f]{64}) "
+    r"checkpoint=(sha256:([0-9]+):([0-9a-f]{64}))\n\Z"
+)
+
+
+def frontier_root(frontier):
+    if not frontier:
+        return GENESIS
+    root = None
+    for level in sorted(frontier):
+        node = frontier[level]
+        root = node if root is None else hashlib.sha256(b"\x01" + node + root).digest()
+    return root
+
+
+def leaf(claim, proof, request):
+    request_hash = hashlib.sha256(b"WRELA-CORPUS-REQUEST-V1\x00" + request).digest()
+    record = b"WRELA-CORPUS-ADMISSION-V1\x00" + claim + proof + request_hash
+    return hashlib.sha256(b"\x00" + record).digest()
+
+
+def append_frontier(count, frontier, claim, proof, request):
+    updated = dict(frontier)
+    carry = leaf(claim, proof, request)
+    level = 0
+    while count & (1 << level):
+        carry = hashlib.sha256(b"\x01" + updated.pop(level) + carry).digest()
+        level += 1
+    updated[level] = carry
+    return count + 1, updated
+
+
+def encode(count, frontier):
+    root = frontier_root(frontier)
+    payload = b"\x01" + struct.pack(">Q", count) + root + bytes([len(frontier)])
+    payload += b"".join(bytes([level]) + frontier[level] for level in sorted(frontier))
+    return MAGIC + struct.pack(">I", len(payload)) + payload
+
+
+def decode(data):
+    if len(data) < 53 or len(data) > 2_165 or data[:7] != MAGIC:
+        raise ValueError("malformed Certified Corpus State")
+    size = struct.unpack(">I", data[7:11])[0]
+    payload = data[11:]
+    if size != len(payload) or payload[0] != 1:
+        raise ValueError("malformed Certified Corpus State")
+    count = struct.unpack(">Q", payload[1:9])[0]
+    root = payload[9:41]
+    frontier_count = payload[41]
+    if frontier_count != count.bit_count() or len(payload) != 42 + frontier_count * 33:
+        raise ValueError("malformed Certified Corpus State")
+    frontier = {}
+    offset = 42
+    for _ in range(frontier_count):
+        level = payload[offset]
+        digest = payload[offset + 1:offset + 33]
+        offset += 33
+        if level in frontier or level >= 64 or not count & (1 << level):
+            raise ValueError("malformed Certified Corpus State")
+        frontier[level] = digest
+    if list(frontier) != sorted(frontier) or root != frontier_root(frontier):
+        raise ValueError("corrupt Certified Corpus State")
+    return count, frontier, f"sha256:{count}:{root.hex()}"
+
+
+def atomic_write(path, data):
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary = tempfile.mkstemp(prefix=".wrela-state-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def fail(message, code=1):
+    print(message)
+    raise SystemExit(code)
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("init", "checkpoint"):
+        if len(sys.argv) != 4 or sys.argv[1] != "admit":
+            fail("usage: corpus-admit (init|checkpoint) STATE | admit STATE CANDIDATE")
+    command, supplied_state = sys.argv[1:3]
+    try:
+        if command == "init":
+            if os.path.lexists(supplied_state):
+                fail("FAILURE: Certified Corpus State already exists")
+        elif stat.S_ISLNK(os.lstat(supplied_state).st_mode):
+            fail("FAILURE: Certified Corpus State path must not be a symbolic link")
+        state = os.path.realpath(supplied_state)
+    except OSError as error:
+        fail(f"FAILURE: cannot resolve Certified Corpus State: {error}")
+    try:
+        lock_path = os.path.abspath(state) + ".lock"
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
+            os.close(lock_fd)
+            raise OSError("lock must be one unaliased regular file")
+        lock = os.fdopen(lock_fd, "a+b")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError as error:
+        fail(f"FAILURE: cannot lock Certified Corpus State: {error}")
+    if command == "init":
+        atomic_write(state, encode(0, {}))
+        return
+    try:
+        info = os.lstat(state)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Certified Corpus State must be one unaliased regular file")
+        state_fd = os.open(state, os.O_RDONLY | os.O_NOFOLLOW)
+        opened_info = os.fstat(state_fd)
+        if ((opened_info.st_dev, opened_info.st_ino) != (info.st_dev, info.st_ino) or
+                not stat.S_ISREG(opened_info.st_mode) or opened_info.st_nlink != 1):
+            os.close(state_fd)
+            raise ValueError("Certified Corpus State changed while opening")
+        with os.fdopen(state_fd, "rb") as stream:
+            original = stream.read(2_166)
+        count_before, frontier, prior = decode(original)
+    except (OSError, ValueError) as error:
+        fail(f"FAILURE: {error}")
+    if command == "checkpoint":
+        print(prior)
+        return
+
+    candidate = sys.argv[3]
+    try:
+        with open(candidate, "rb") as stream:
+            candidate_bytes = stream.read(1_048_577)
+        if len(candidate_bytes) > 1_048_576:
+            fail("FAILURE: candidate exceeds resource limit")
+    except OSError as error:
+        fail(f"FAILURE: {error}")
+    try:
+        timeout = float(os.environ.get("WRELA_CHECKER_TIMEOUT", "5"))
+        if timeout <= 0:
+            raise ValueError
+    except ValueError:
+        fail("FAILURE: invalid Required Checker timeout")
+    checkers = [os.environ.get("WRELA_RUST_CHECKER", "wrela-check-rust"),
+                os.environ.get("WRELA_GO_CHECKER", "wrela-check-go")]
+    results = []
+    for checker in checkers:
+        try:
+            with tempfile.TemporaryDirectory(prefix=".wrela-checker-", dir=os.path.dirname(state)) as snapshots:
+                candidate_snapshot = os.path.join(snapshots, "candidate")
+                state_snapshot = os.path.join(snapshots, "state")
+                for path, data in ((candidate_snapshot, candidate_bytes), (state_snapshot, original)):
+                    with open(path, "xb") as stream:
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.chmod(path, 0o400)
+                candidate_info = os.lstat(candidate_snapshot)
+                state_info = os.lstat(state_snapshot)
+                try:
+                    result = subprocess.run([checker, "--propose", candidate_snapshot, state_snapshot, prior],
+                                            capture_output=True, timeout=timeout)
+                    outcome = ("response", result.returncode, result.stdout)
+                except subprocess.TimeoutExpired:
+                    outcome = ("timeout", None, b"")
+                except OSError:
+                    outcome = ("crash", None, b"")
+                try:
+                    current_candidate = os.lstat(candidate_snapshot)
+                    current_state = os.lstat(state_snapshot)
+                    intact = ((current_candidate.st_dev, current_candidate.st_ino, current_candidate.st_mode, current_candidate.st_nlink) ==
+                              (candidate_info.st_dev, candidate_info.st_ino, candidate_info.st_mode, candidate_info.st_nlink) and
+                              (current_state.st_dev, current_state.st_ino, current_state.st_mode, current_state.st_nlink) ==
+                              (state_info.st_dev, state_info.st_ino, state_info.st_mode, state_info.st_nlink) and
+                              open(candidate_snapshot, "rb").read() == candidate_bytes and
+                              open(state_snapshot, "rb").read() == original)
+                except OSError:
+                    intact = False
+                results.append((*outcome, intact))
+        except (OSError, ValueError) as error:
+            results.append(("snapshot-failure", None, str(error).encode("utf-8", "replace"), False))
+            break
+    while len(results) < len(checkers):
+        results.append(("not-invoked", None, b"", True))
+    if results[0] != results[1]:
+        fail(f"CHECKER DIVERGENCE: rust={results[0]} go={results[1]}", 2)
+    kind, status, output, intact = results[0]
+    match = RESPONSE.fullmatch(output.decode("ascii")) if kind == "response" and status == 0 and intact and output.isascii() else None
+    if not match:
+        fail(f"FAILURE: both Required Checkers returned {kind} status={status}")
+    claim, proof, proposed, count, _root = match.groups()
+    if int(count) != count_before + 1:
+        fail("FAILURE: malformed unanimous Checker response")
+    next_count, next_frontier = append_frontier(count_before, frontier, bytes.fromhex(claim), bytes.fromhex(proof), candidate_bytes)
+    expected_bytes = encode(next_count, next_frontier)
+    _, _, expected = decode(expected_bytes)
+    if proposed != expected:
+        fail("FAILURE: malformed unanimous Checker response")
+    # Reconfirm that neither input changed while the independent processes ran.
+    try:
+        current_info = os.lstat(state)
+        if (not stat.S_ISREG(current_info.st_mode) or current_info.st_nlink != 1 or
+                (current_info.st_dev, current_info.st_ino) != (info.st_dev, info.st_ino) or
+                open(state, "rb").read() != original):
+            fail("FAILURE: Certified Corpus State changed during checking")
+    except OSError:
+        fail("FAILURE: admission inputs changed during checking")
+    atomic_write(state, expected_bytes)
+    print(f"ADMITTED claim={claim} proof={proof} checkpoint={expected}")
+
+
+if __name__ == "__main__":
+    main()

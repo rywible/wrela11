@@ -1,0 +1,26 @@
+{
+  "command": [
+    "go",
+    "build",
+    "-trimpath",
+    "-buildvcs=false",
+    "-ldflags=-buildid=",
+    "-o",
+    "/wrela-kernel-release/artifacts/darwin-arm64/wrela-check-go",
+    "/wrela-kernel-release/compatibility/kernel/checkers/go/main.go"
+  ],
+  "environment": {
+    "CGO_ENABLED": "0",
+    "GOARCH": "arm64",
+    "GOOS": "darwin"
+  },
+  "source": "compatibility/kernel/checkers/go/main.go",
+  "source_sha256": "8972ca2b4771eff9e9b5e450ede789ec97578e04c7c933a74efa49faf557b8bd",
+  "toolchain": {
+    "cgo_enabled": "0",
+    "compiler": "go",
+    "goarch": "arm64",
+    "goos": "darwin",
+    "identity": "go version go1.26.3 darwin/arm64"
+  }
+}

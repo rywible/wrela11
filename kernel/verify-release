@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Independently verify an immutable Wrela kernel release bundle."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+
+
+BUNDLE_DOMAIN = b"WRELA-KERNEL-RELEASE-BUNDLE-V1\0"
+VECTOR_DOMAIN = b"WRELA-KERNEL-CONFORMANCE-VECTORS-V1\0"
+
+
+class VerificationError(Exception):
+    pass
+
+
+def reject(message: str) -> None:
+    raise VerificationError(message)
+
+
+def expect_keys(value: object, keys: set[str], label: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        reject(f"{label} must be an object")
+    actual = set(value)
+    if actual != keys:
+        missing = ",".join(sorted(keys - actual)) or "none"
+        extra = ",".join(sorted(actual - keys)) or "none"
+        reject(f"{label} field set mismatch: missing={missing} extra={extra}")
+    return value
+
+
+def safe_path(root: pathlib.Path, value: object, label: str) -> pathlib.Path:
+    if not isinstance(value, str) or not value:
+        reject(f"{label} must be a nonempty relative path")
+    relative = pathlib.PurePosixPath(value)
+    if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != value:
+        reject(f"{label} is not a canonical relative path: {value!r}")
+    return root.joinpath(*relative.parts)
+
+
+def sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        reject(f"cannot read release file {path}: {error}")
+    return digest.hexdigest()
+
+
+def digest_paths(domain: bytes, root: pathlib.Path, paths: list[pathlib.Path]) -> str:
+    digest = hashlib.sha256(domain)
+    for path in sorted(paths, key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        try:
+            content = path.read_bytes()
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError as error:
+            reject(f"cannot digest release file {path}: {error}")
+        digest.update(len(relative).to_bytes(4, "big"))
+        digest.update(relative)
+        digest.update(mode.to_bytes(2, "big"))
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def regular_files(root: pathlib.Path) -> list[pathlib.Path]:
+    files: list[pathlib.Path] = []
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            reject(f"release bundle contains a symbolic link: {path.relative_to(root)}")
+        if path.is_file():
+            files.append(path)
+        elif not path.is_dir():
+            reject(f"release bundle contains a non-regular entry: {path.relative_to(root)}")
+    return files
+
+
+def tree_digest(root: pathlib.Path) -> str:
+    return digest_paths(BUNDLE_DOMAIN, root, regular_files(root))
+
+
+def load_json(path: pathlib.Path, label: str) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        reject(f"invalid {label}: {error}")
+    raise AssertionError("unreachable")
+
+
+def candidate_fields(path: pathlib.Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        reject(f"invalid Checker Contract candidate record: {error}")
+    for line in lines:
+        key, separator, value = line.partition(": ")
+        if not separator or key in fields:
+            reject(f"malformed Checker Contract candidate record line: {line!r}")
+        fields[key] = value
+    required = {
+        "checker-contract-record-version",
+        "contract-version",
+        "normative-spec-sha256",
+        "foundation-root",
+        "conformance-corpus-version",
+        "adversarial-seed",
+        "adversarial-cases",
+        "adversarial-corpus-sha256",
+        "required-checkers",
+        "complete-replay-command",
+        "change-policy",
+        "checker-contract-identity",
+    }
+    if set(fields) != required:
+        reject("Checker Contract candidate record field set mismatch")
+    return fields
+
+
+def verify_compatibility(bundle: pathlib.Path, value: object) -> None:
+    compatibility = expect_keys(
+        value,
+        {
+            "adversarial",
+            "candidate_record",
+            "checker_contract_id",
+            "conformance_corpus_version",
+            "conformance_vector_digest",
+            "foundation_root",
+            "normative_spec",
+            "normative_spec_sha256",
+            "process_protocol_version",
+        },
+        "manifest compatibility",
+    )
+    record_path = safe_path(bundle, compatibility["candidate_record"], "candidate record path")
+    spec_path = safe_path(bundle, compatibility["normative_spec"], "normative specification path")
+    fields = candidate_fields(record_path)
+    specification_digest = sha256(spec_path)
+    if fields["normative-spec-sha256"] != specification_digest:
+        reject("normative Checker Contract specification digest mismatch")
+    if compatibility["normative_spec_sha256"] != specification_digest:
+        reject("manifest normative specification digest mismatch")
+    try:
+        lines = record_path.read_bytes().splitlines(keepends=True)
+    except OSError as error:
+        reject(f"cannot read Checker Contract candidate record: {error}")
+    preimage = b"".join(line for line in lines if not line.startswith(b"checker-contract-identity: "))
+    contract_identity = hashlib.sha256(b"WRELA-CHECKER-CONTRACT-ID-V1\0" + preimage).hexdigest()
+    if fields["checker-contract-identity"] != contract_identity:
+        reject("Checker Contract candidate identity mismatch")
+    if compatibility["checker_contract_id"] != contract_identity:
+        reject("manifest Checker Contract identity mismatch")
+    if compatibility["foundation_root"] != fields["foundation-root"]:
+        reject("manifest Foundation Root mismatch")
+    try:
+        protocol_version = int(fields["contract-version"])
+        corpus_version = int(fields["conformance-corpus-version"])
+        adversarial_cases = int(fields["adversarial-cases"])
+    except ValueError:
+        reject("Checker Contract candidate record contains a noncanonical integer")
+    if compatibility["process_protocol_version"] != protocol_version:
+        reject("manifest process-protocol identity mismatch")
+    if compatibility["conformance_corpus_version"] != corpus_version:
+        reject("manifest conformance-corpus identity mismatch")
+    adversarial = expect_keys(
+        compatibility["adversarial"], {"cases", "corpus_sha256", "seed"}, "adversarial evidence"
+    )
+    expected_adversarial = {
+        "cases": adversarial_cases,
+        "corpus_sha256": fields["adversarial-corpus-sha256"],
+        "seed": fields["adversarial-seed"],
+    }
+    if adversarial != expected_adversarial:
+        reject("manifest adversarial-vector identity mismatch")
+
+    kernel = bundle / "compatibility" / "kernel"
+    vector_paths = [
+        path
+        for root in (kernel / "testdata", kernel / "tests")
+        for path in root.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    ]
+    vector_digest = "sha256:" + digest_paths(VECTOR_DOMAIN, kernel, vector_paths)
+    if compatibility["conformance_vector_digest"] != vector_digest:
+        reject("conformance-vector digest mismatch")
+
+
+def verify_targets(bundle: pathlib.Path, value: object) -> list[str]:
+    if not isinstance(value, dict) or not value:
+        reject("manifest targets must be a nonempty object")
+    names = sorted(value)
+    for name in names:
+        if not isinstance(name, str) or not name:
+            reject("manifest target name must be nonempty text")
+        target = expect_keys(
+            value[name],
+            {"architecture", "operating_system", "purpose", "required_checkers"},
+            f"target {name}",
+        )
+        if not all(isinstance(target[field], str) and target[field] for field in ("architecture", "operating_system", "purpose")):
+            reject(f"target {name} has an invalid platform identity")
+        checkers = expect_keys(
+            target["required_checkers"], {"go", "rust"}, f"target {name} Required Checkers"
+        )
+        for checker_name in ("rust", "go"):
+            checker = expect_keys(
+                checkers[checker_name],
+                {"build_evidence", "language", "path", "sha256", "size", "toolchain"},
+                f"target {name} {checker_name} artifact",
+            )
+            if checker["language"] != checker_name:
+                reject(f"target {name} {checker_name} language identity mismatch")
+            artifact = safe_path(bundle, checker["path"], f"target {name} {checker_name} artifact path")
+            if not artifact.is_file() or artifact.is_symlink():
+                reject(f"target {name} {checker_name} artifact is missing or not regular")
+            if sha256(artifact) != checker["sha256"]:
+                reject(f"artifact digest mismatch: {checker['path']}")
+            if artifact.stat().st_size != checker["size"]:
+                reject(f"artifact size mismatch: {checker['path']}")
+            if stat.S_IMODE(artifact.stat().st_mode) & 0o111 == 0:
+                reject(f"artifact is not executable: {checker['path']}")
+            evidence_path = safe_path(
+                bundle, checker["build_evidence"], f"target {name} {checker_name} build-evidence path"
+            )
+            evidence = expect_keys(
+                load_json(evidence_path, f"target {name} {checker_name} build evidence"),
+                {"command", "source", "source_sha256", "toolchain"}
+                | ({"environment"} if checker_name == "go" else set()),
+                f"target {name} {checker_name} build evidence",
+            )
+            if evidence["toolchain"] != checker["toolchain"]:
+                reject(f"target {name} {checker_name} toolchain identity mismatch")
+            source = safe_path(bundle, evidence["source"], f"target {name} {checker_name} source path")
+            if sha256(source) != evidence["source_sha256"]:
+                reject(f"target {name} {checker_name} source digest mismatch")
+            if checker_name == "go":
+                environment = expect_keys(
+                    evidence["environment"], {"CGO_ENABLED", "GOARCH", "GOOS"}, f"target {name} Go environment"
+                )
+                if environment["CGO_ENABLED"] != "0":
+                    reject(f"target {name} Go artifact was not declared CGO-disabled")
+                toolchain = expect_keys(
+                    checker["toolchain"],
+                    {"cgo_enabled", "compiler", "goarch", "goos", "identity"},
+                    f"target {name} Go toolchain",
+                )
+                if toolchain["cgo_enabled"] != "0" or toolchain["compiler"] != "go":
+                    reject(f"target {name} Go toolchain identity is invalid")
+            else:
+                toolchain = checker["toolchain"]
+                allowed = {"compiler", "identity", "target"}
+                if isinstance(toolchain, dict) and "linker" in toolchain:
+                    allowed |= {"linker", "linker_identity"}
+                rust = expect_keys(toolchain, allowed, f"target {name} Rust toolchain")
+                if rust["compiler"] != "rustc":
+                    reject(f"target {name} Rust toolchain identity is invalid")
+    return names
+
+
+def verify_publication(bundle: pathlib.Path, value: object, release_version: str, source_revision: str) -> None:
+    evidence_path = safe_path(bundle, value, "publication-evidence path")
+    evidence = expect_keys(
+        load_json(evidence_path, "publication evidence"),
+        {"guards", "release_version", "schema", "source_revision"},
+        "publication evidence",
+    )
+    if evidence["schema"] != "wrela-kernel-publication-evidence/v1":
+        reject("publication-evidence schema mismatch")
+    if evidence["release_version"] != release_version or evidence["source_revision"] != source_revision:
+        reject("publication-evidence release identity mismatch")
+    guards = evidence["guards"]
+    if not isinstance(guards, list) or not guards:
+        reject("publication evidence does not contain protected state")
+    names: set[str] = set()
+    paths: set[str] = set()
+    for index, raw_guard in enumerate(guards):
+        guard = expect_keys(
+            raw_guard, {"after", "before", "name", "path", "unchanged"}, f"publication guard {index}"
+        )
+        if not isinstance(guard["name"], str) or not isinstance(guard["path"], str):
+            reject(f"publication guard {index} has an invalid identity")
+        names.add(guard["name"])
+        paths.add(guard["path"])
+        if guard["unchanged"] is not True or guard["before"] != guard["after"]:
+            reject(f"publication changed protected state: {guard['name']}")
+    if "corpus-platform kernel lock" not in names or "official corpus head" not in names:
+        reject("publication evidence omits the platform lock or official corpus head")
+    if "corpus-platform/kernel.lock" not in paths or "corpus-platform/official/head" not in paths:
+        reject("publication evidence protects the wrong lock or official-head path")
+
+
+def verify_complete_replay(
+    bundle: pathlib.Path, value: object, target_names: list[str], targets: object
+) -> None:
+    replay = expect_keys(
+        value,
+        {"available_targets", "command", "published_evidence", "scope"},
+        "complete replay",
+    )
+    if replay["command"] != "./replay TARGET":
+        reject("complete-replay command mismatch")
+    if replay["available_targets"] != target_names:
+        reject("complete-replay target set mismatch")
+    scope = replay["scope"]
+    if not isinstance(scope, list) or not all(isinstance(item, str) and item for item in scope):
+        reject("complete-replay scope is invalid")
+    evidence = replay["published_evidence"]
+    if not isinstance(evidence, list) or not evidence:
+        reject("release contains no complete-replay evidence")
+    seen: set[str] = set()
+    for index, raw_record in enumerate(evidence):
+        record = expect_keys(
+            raw_record, {"path", "sha256", "status", "target"}, f"complete-replay evidence {index}"
+        )
+        target = record["target"]
+        if target not in target_names or target in seen:
+            reject(f"complete-replay evidence has an invalid target: {target}")
+        seen.add(str(target))
+        if record["status"] != "passed":
+            reject(f"complete replay did not pass for target {target}")
+        path = safe_path(bundle, record["path"], f"complete-replay evidence {index} path")
+        if sha256(path) != record["sha256"]:
+            reject(f"complete-replay evidence digest mismatch: {record['path']}")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            reject(f"invalid complete-replay evidence for {target}: {error}")
+        target_record = targets[target]
+        required = (
+            "wrela-kernel-replay-evidence/v1\n",
+            f"target: {target}\n",
+            f"rust-artifact-sha256: {target_record['required_checkers']['rust']['sha256']}\n",
+            f"go-artifact-sha256: {target_record['required_checkers']['go']['sha256']}\n",
+            "result: passed\n",
+            "conformance: canonical and distinct Proof identities agree\n",
+            "conformance: hostile Proof bytes rejected identically\n",
+            "conformance: clean independent cold replay reproduces every content identity and ordered Corpus Root\n",
+            "conformance: Checker Contract candidate identity=",
+        )
+        for marker in required:
+            if marker not in text:
+                reject(f"complete-replay evidence for {target} is missing: {marker.strip()}")
+    if seen != set(target_names):
+        missing = ",".join(sorted(set(target_names) - seen))
+        reject(f"complete-replay evidence is missing release targets: {missing}")
+
+
+def verify_files(bundle: pathlib.Path, value: object) -> None:
+    if not isinstance(value, list):
+        reject("manifest file inventory must be an array")
+    declared: dict[str, dict[str, object]] = {}
+    for index, raw_record in enumerate(value):
+        record = expect_keys(raw_record, {"mode", "path", "sha256", "size"}, f"file record {index}")
+        path_value = record["path"]
+        path = safe_path(bundle, path_value, f"file record {index} path")
+        if path_value in declared:
+            reject(f"duplicate file inventory path: {path_value}")
+        declared[str(path_value)] = record
+        if not path.is_file() or path.is_symlink():
+            reject(f"release file is missing or not regular: {path_value}")
+        actual_digest = sha256(path)
+        if actual_digest != record["sha256"]:
+            reject(f"release file digest mismatch: {path_value}")
+        if path.stat().st_size != record["size"]:
+            reject(f"release file size mismatch: {path_value}")
+        actual_mode = format(stat.S_IMODE(path.stat().st_mode), "04o")
+        if actual_mode != record["mode"]:
+            reject(f"release file mode mismatch: {path_value}")
+    actual = {
+        path.relative_to(bundle).as_posix()
+        for path in regular_files(bundle)
+        if path.relative_to(bundle).as_posix() != "manifest.json"
+    }
+    if set(declared) != actual:
+        missing = ",".join(sorted(set(declared) - actual)) or "none"
+        extra = ",".join(sorted(actual - set(declared))) or "none"
+        reject(f"release file inventory mismatch: missing={missing} extra={extra}")
+
+
+def verify(bundle: pathlib.Path, expected_version: str, expected_digest: str, replay_target: str | None) -> None:
+    if not bundle.is_dir() or bundle.is_symlink():
+        reject(f"release bundle is not a regular directory: {bundle}")
+    if not expected_version.startswith("kernel-v"):
+        reject("expected release version must use the kernel-v version line")
+    if not expected_digest.startswith("sha256:") or len(expected_digest) != 71:
+        reject("expected release digest must be sha256 plus 64 lowercase hexadecimal digits")
+    digest_hex = expected_digest.removeprefix("sha256:")
+    if any(character not in "0123456789abcdef" for character in digest_hex):
+        reject("expected release digest is not canonical lowercase hexadecimal")
+    manifest = expect_keys(
+        load_json(bundle / "manifest.json", "release manifest"),
+        {
+            "complete_replay",
+            "compatibility",
+            "files",
+            "publication_evidence",
+            "public_process_boundary",
+            "release_version",
+            "schema",
+            "source_revision",
+            "targets",
+        },
+        "release manifest",
+    )
+    if manifest["schema"] != "wrela-kernel-release/v1":
+        reject("release manifest schema mismatch")
+    if manifest["release_version"] != expected_version:
+        reject(
+            f"release version mismatch: expected={expected_version} actual={manifest['release_version']}"
+        )
+    source_revision = manifest["source_revision"]
+    if not isinstance(source_revision, str) or len(source_revision) != 40 or any(
+        character not in "0123456789abcdef" for character in source_revision
+    ):
+        reject("manifest source revision is not a full lowercase Git identity")
+    try:
+        revision_file = (bundle / "source-revision.txt").read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as error:
+        reject(f"invalid source-revision evidence: {error}")
+    if revision_file != source_revision + "\n":
+        reject("manifest source revision mismatch")
+
+    boundary = safe_path(bundle, manifest["public_process_boundary"], "public process-boundary path")
+    try:
+        boundary_text = boundary.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        reject(f"invalid public process-boundary documentation: {error}")
+    for required_text in (
+        "Corpus-platform consumers invoke only the released executables",
+        "CHECKER REQUEST_PATH",
+        "No library or implementation-private API is part of this release",
+    ):
+        if required_text not in boundary_text:
+            reject(f"public process-boundary documentation is incomplete: {required_text}")
+
+    verify_compatibility(bundle, manifest["compatibility"])
+    target_names = verify_targets(bundle, manifest["targets"])
+    verify_complete_replay(bundle, manifest["complete_replay"], target_names, manifest["targets"])
+    verify_publication(
+        bundle, manifest["publication_evidence"], expected_version, source_revision
+    )
+    verify_files(bundle, manifest["files"])
+    actual_digest = tree_digest(bundle)
+    if actual_digest != digest_hex:
+        reject(f"bundle digest mismatch: expected={digest_hex} actual={actual_digest}")
+
+    if replay_target is not None:
+        if replay_target not in target_names:
+            reject(f"release does not contain replay target: {replay_target}")
+        replay = bundle / "replay"
+        if not replay.is_file() or replay.is_symlink() or stat.S_IMODE(replay.stat().st_mode) & 0o111 == 0:
+            reject("release replay command is missing or not executable")
+        result = subprocess.run([os.fspath(replay), replay_target])
+        if result.returncode != 0:
+            reject(f"complete release replay failed for target {replay_target}: exit={result.returncode}")
+    print(
+        f"VERIFIED version={expected_version} digest={expected_digest} targets={','.join(target_names)}"
+    )
+
+
+def parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(description=__doc__)
+    argument_parser.add_argument("bundle", type=pathlib.Path)
+    argument_parser.add_argument("version")
+    argument_parser.add_argument("digest")
+    argument_parser.add_argument("--replay", metavar="TARGET")
+    return argument_parser
+
+
+def main() -> int:
+    arguments = parser().parse_args()
+    try:
+        verify(arguments.bundle.resolve(), arguments.version, arguments.digest, arguments.replay)
+    except VerificationError as error:
+        print(f"verify-release: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

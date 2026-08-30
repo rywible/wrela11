@@ -1,0 +1,19 @@
+wrela-kernel-replay-evidence/v1
+target: linux-arm64
+rust-artifact-sha256: f656b63a937c75ee5425f5274cabfb3b8fea70c12f0df50b491d1aabfcaa41a5
+go-artifact-sha256: aefc6d9e806865ff711e473cf1b7ddc2a3649108e8ba7c43cec59be470b2a49a
+host: Linux aarch64
+result: passed
+---
+conformance: canonical and distinct Proof identities agree
+conformance: every primitive rule accepts and rejects identically
+conformance: exact ZF axioms and schema instances agree
+conformance: accepted Claims are reusable by canonical dependency identity
+conformance: hostile Proof bytes rejected identically
+conformance: rejection, crash, timeout, malformed output, and disagreement preserve prior state byte-for-byte
+conformance: clean independent cold replay reproduces every content identity and ordered Corpus Root
+review regressions: executed=163
+adversarial: seed=f007c0de cases=160 corpus-sha256=94a78d7ceb5fbf3d3de7d4cc1f46b1ecce22521342dae030f596cf0f17f6a3e4
+coverage audit: mapped_classes=27 executed_ids=540
+conformance: shared corpus covers every accepted envelope/node/rule and specified rejection class in both Checkers
+conformance: Checker Contract candidate identity=1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65 Foundation Root=522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e

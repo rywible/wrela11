@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/wrela-check.XXXXXX")
+trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
+
+rustc --edition=2021 "$repo/checkers/rust/main.rs" -o "$build_dir/wrela-check-rust"
+CGO_ENABLED=0 go build -o "$build_dir/wrela-check-go" "$repo/checkers/go/main.go"
+"$repo/tests/conformance.sh" "$build_dir"
+"$repo/tests/contract-candidate.sh" "$build_dir" "$build_dir/wrela-check-rust" "$build_dir/wrela-check-go"

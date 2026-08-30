@@ -1,0 +1,73 @@
+wrela-kernel-replay-evidence/v1
+target: darwin-arm64
+rust-artifact-sha256: d15fd5118f4690003c6a06f08e733aea9162c41d768f30177215262bc3fdf36d
+go-artifact-sha256: 72a4a70a139111b73241cce68b85d6dbd06ba04ed8380456e9a24d984e9822e8
+host: Darwin arm64
+result: passed
+---
+conformance: canonical and distinct Proof identities agree
+conformance: every primitive rule accepts and rejects identically
+conformance: 14 accepting mutation controls keep rule rejections sensitive
+conformance: extreme exchange index rejects without panic or divergence
+conformance: per-judgment and cumulative resource regressions reject identically
+conformance: scoping, substitution, context, and resource vectors agree
+conformance: exact ZF axioms and schema instances agree
+conformance: Foundation Root manifest is immutable and identical
+conformance: Replacement requires z=y and rejects z=x
+conformance: nested schema binders reject naive capture
+conformance: structurally valid axiom-set manifest changes reject
+conformance: accepted Claims are reusable by canonical dependency identity
+conformance: Derived Objects require their exact accepted existence-and-uniqueness Claim
+conformance: raw Claims and unproved uniqueness Claims cannot enter the available view
+conformance: dependency cycles, kinds, availability, and declarations reject
+conformance: corpus dependency counts and judgment budgets reject before allocation
+conformance: names do not affect Formal Object, Claim, or Proof identity
+conformance: every corpus-aware rule 01-14 and 24 accepts with a mutation-sensitive rejection pair
+conformance: tag 24 reuses object-bearing Claims only with exact explicit object dependencies
+conformance: corpus rule premises, inserted formulas, terms, and templates cannot smuggle object dependencies
+conformance: all object-free rule controls and mutants have identical bare and corpus judgments
+conformance: hostile Proof bytes rejected identically
+conformance: oversized regular and streaming inputs rejected boundedly
+conformance: non-UTF-8 proof path rejects through the process protocol
+conformance: checker divergence names both results
+conformance: unanimous Checker agreement atomically advances the Corpus Root
+conformance: each Required Checker validates the exact prior Corpus Root
+conformance: rejection, crash, timeout, malformed output, and disagreement preserve prior state byte-for-byte
+conformance: controlled divergence never selects either Required Checker as authoritative
+conformance: each Checker uses a cleaned unpredictable snapshot location with controlled tamper failure
+conformance: coordinator-owned snapshots prevent candidate A-B-A substitution
+conformance: raw Checker output bytes are compared before canonical ASCII parsing
+conformance: separate Required Checker processes receive the exact same candidate and prior Corpus Root
+conformance: concurrent Corpus Admissions serialize without a partial or lost commit
+conformance: content identities are order-independent while Corpus Roots commit to ordered history
+conformance: symlink and hard-link state aliases reject without mutating live state
+conformance: symlink-parent and dot-dot state aliases cannot bypass canonical locking
+conformance: canonical state stores only the logarithmic RFC 9162 compact frontier
+conformance: large-history admission reads and updates only O(log leaf-count) frontier state
+conformance: each Required Checker independently persists canonical nodes and ordered Acceptance Journal state
+conformance: warm restart validates a new dependent Proof by lazy stored dependency reads without replaying old Proof Tapes
+conformance: cold replay reconstructs corpus-aware admissions and their retained dependency evidence
+regression: canonical Claims and certified Derived Objects persist and remain lazily reusable
+regression: unused available Derived Objects do not enter Certified Corpus State
+conformance: clean independent cold replay reproduces every content identity and ordered Corpus Root
+conformance: interruption before commit exposes the prior state and interruption after commit exposes the complete new state
+regression: resolved persistent-store aliases share one lock and non-unique lock inodes reject
+conformance: corrupt, truncated, reordered, and stale journal state rejects before dependency authorization
+regression: same-length changed or reordered journals reject before compact-frontier extension
+regression: changed and reordered relevant journal records reject before dependency authorization
+conformance: both Required Checkers authenticate persisted Claim reuse against the exact journal root
+regression: derived indexes and Merkle witnesses never authorize without a proof to the current root
+regression: lazy dependency reads verify canonical content addresses before authorization
+regression: generation ordinal and root binding detects stale local rollback
+regression: cold replay validates each entry against only its earlier admitted dependencies
+conformance: records, requests, authorizations, certifications, indexes, offsets, Merkle tiles, frontier, and caches rebuild from canonical authority
+regression: rebuild is pinned to the published source checkpoint and cannot publish a different valid root
+regression: Merkle leaves authenticate exact admitted request bytes independently of derived index hashes
+regression: replay-style rebuild publishes only complete independently fsynced Checker generations
+review regressions: executed=161 ids=/wrela-kernel-release/replay/review-executed-ids.txt
+adversarial: seed=f007c0de cases=160 corpus-sha256=94a78d7ceb5fbf3d3de7d4cc1f46b1ecce22521342dae030f596cf0f17f6a3e4
+coverage audit: mapped_classes=27 executed_ids=538 mapped_executed_ids=admission.checker-divergence,admission.malformed-response,admission.process-crash,admission.process-timeout,adversarial:corpus-available-u32,adversarial:names-no-search,adversarial:persisted-state-u32,adversarial:proof-count-u32,adversarial:random-000,adversarial:trailing-golden,adversarial:truncated-golden,adversarial:unknown-envelope-tag,adversarial:unknown-marker,adversarial:unknown-version,authority.direct-wrpi.go,authority.direct-wrpi.rust,authority.legitimate-warm,authority.raw-warm-view.go,authority.raw-warm-view.rust,f0-02:assumption,f0-02:assumption-bad-conclusion,f0-02:classical,f0-02:context-and-judgment-at-limit,f0-02:context-limit,f0-02:contraction,f0-02:cumulative-judgment-at-limit,f0-02:cumulative-judgment-limit,f0-02:equality-reflexivity,f0-02:equality-substitution,f0-02:equality-substitution-capture,f0-02:equality-symmetry,f0-02:equality-transitivity,f0-02:exchange,f0-02:falsity-elimination,f0-02:formula-depth-at-limit,f0-02:formula-depth-limit,f0-02:forward-reference,f0-02:implication-elimination,f0-02:implication-introduction,f0-02:intermediate-judgment-limit,f0-02:out-of-scope-index,f0-02:primitive-rule-trailing-argument,f0-02:tape-length-limit,f0-02:universal-elimination,f0-02:universal-introduction,f0-02:weakening,f0-03:canonical-foundation-manifest,f0-03:choice-extra-axiom,f0-03:empty-set,f0-03:extensionality,f0-03:extensionality-structural-lookalike,f0-03:foundation,f0-03:infinity,f0-03:manifest-added-axiom,f0-03:pairing,f0-03:power-set,f0-03:replacement,f0-03:replacement-hidden-variable,f0-03:separation,f0-03:separation-naive-capture,f0-03:separation-parameter-limit,f0-03:union,f0-04:changed-dependency-changes-claim-identity,f0-04:corpus-equality-substitution-capture,f0-04:corpus-equality-substitution-capture-avoidance,f0-04:corpus-forward-reference,f0-04:corpus-rule-01,f0-04:corpus-rule-01-mutation,f0-04:corpus-rule-02,f0-04:corpus-rule-02-mutation,f0-04:corpus-rule-02-undeclared-inserted-object,f0-04:corpus-rule-03,f0-04:corpus-rule-03-mutation,f0-04:corpus-rule-04,f0-04:corpus-rule-04-mutation,f0-04:corpus-rule-05,f0-04:corpus-rule-05-mutation,f0-04:corpus-rule-06,f0-04:corpus-rule-06-mutation,f0-04:corpus-rule-07,f0-04:corpus-rule-07-mutation,f0-04:corpus-rule-08,f0-04:corpus-rule-08-mutation,f0-04:corpus-rule-09,f0-04:corpus-rule-09-mutation,f0-04:corpus-rule-10,f0-04:corpus-rule-10-mutation,f0-04:corpus-rule-10-undeclared-substitution-term,f0-04:corpus-rule-11,f0-04:corpus-rule-11-mutation,f0-04:corpus-rule-12,f0-04:corpus-rule-12-mutation,f0-04:corpus-rule-13,f0-04:corpus-rule-13-mutation,f0-04:corpus-rule-14,f0-04:corpus-rule-14-mutation,f0-04:corpus-rule-14-undeclared-template-object,f0-04:corpus-rule-24-derived-object-changed-conclusion,f0-04:corpus-rule-24-derived-object-changed-reused-formula,f0-04:corpus-rule-24-derived-object-claim,f0-04:corpus-rule-24-derived-object-missing-object-dependency,f0-04:corpus-rule-24-derived-object-unavailable-object,f0-04:corpus-rule-24-derived-object-undeclared-object,f0-04:corpus-rule-24-derived-object-wrong-kind,f0-04:corpus-rule-24-mutation,f0-04:corpus-rule-24-reuse-control,f0-04:corpus-undeclared-object-in-premise,f0-04:corpus-universal-elimination-capture,f0-04:corpus-universal-elimination-capture-avoidance,f0-04:corpus-universal-introduction-lifts-extended-context,f0-04:corpus-universal-introduction-naive-context-lift,f0-04:corpus-wrong-final-judgment,f0-04:count-guard-available-over-limit,f0-04:dependency-cycle,f0-04:dependency-kind-mismatch,f0-04:derived-object-after-certification,f0-04:derived-object-before-certification,f0-04:derived-object-non-reflexive-theorem,f0-04:missing-claim,f0-04:name-count-at-limit,f0-04:raw-unproved-claim-injection,f0-04:reuse-accepted-claim,f0-04:undeclared-claim-assumption,f0-04:unused-declared-claim,journal.count-vs-remaining.go,journal.count-vs-remaining.rust,journal.replay-changing-growth.go,journal.replay-changing-growth.rust,journal.replay-changing-metadata.go,journal.replay-changing-metadata.rust,journal.size-above.go,journal.size-above.rust,journal.size-at.go,journal.size-at.rust,journal.size-below.go,journal.size-below.rust,journal.valid-at-limit.go,journal.valid-at-limit.rust,journal.validate-changing-growth.go,journal.validate-changing-growth.rust,journal.validate-changing-metadata.go,journal.validate-changing-metadata.rust,ordinal.init.go.'+0',ordinal.init.go.'00',ordinal.init.rust.'+0',ordinal.prepare.go.'03',ordinal.prepare.rust.'03',ordinal.rebuild.go.'02',ordinal.replay.rust.'02',ordinal.validate.go.'02',ordinal.validate.rust.'02',ordinal.warm.rust.'02',prior-state.dependency-address-race.go,prior-state.dependency-address-race.rust,prior-state.missing-journal-claim-node.go,prior-state.missing-journal-claim-node.rust,resource.complete-input-at-limit.go,resource.complete-input-at-limit.rust,resource.store-propose-valid-oversized-corpus.go,resource.store-propose-valid-oversized-corpus.rust,resource.store-warm-valid-oversized-corpus.go,resource.store-warm-valid-oversized-corpus.rust,response.store-init.go,response.store-init.rust,response.store-prepare.go,response.store-prepare.rust,response.store-propose.go,response.store-propose.rust,response.store-rebuild.go,response.store-rebuild.rust,response.store-replay.go,response.store-replay.rust,response.store-validate.go,response.store-validate.rust,response.store-warm.go,response.store-warm.rust,rule-mode-pairs:assumption,rule-mode-pairs:assumption-bad-conclusion,rule-mode-pairs:classical,rule-mode-pairs:classical-bad-premise,rule-mode-pairs:contraction,rule-mode-pairs:contraction-invalid-context,rule-mode-pairs:equality-reflexivity,rule-mode-pairs:equality-reflexivity-bad-conclusion,rule-mode-pairs:equality-substitution,rule-mode-pairs:equality-substitution-capture,rule-mode-pairs:equality-symmetry,rule-mode-pairs:equality-symmetry-bad-conclusion,rule-mode-pairs:equality-transitivity,rule-mode-pairs:equality-transitivity-bad-premises,rule-mode-pairs:exchange,rule-mode-pairs:exchange-invalid-context,rule-mode-pairs:falsity-elimination,rule-mode-pairs:falsity-elimination-bad-premise,rule-mode-pairs:implication-elimination,rule-mode-pairs:implication-elimination-bad-conclusion,rule-mode-pairs:implication-introduction,rule-mode-pairs:implication-introduction-bad-context,rule-mode-pairs:primitive-rule-trailing-argument,rule-mode-pairs:universal-elimination,rule-mode-pairs:universal-elimination-bad-conclusion,rule-mode-pairs:universal-introduction,rule-mode-pairs:universal-introduction-invalid-lifted-context,rule-mode-pairs:weakening,rule-mode-pairs:weakening-invalid-context,state.frontier-at-overflow.go,state.frontier-at-overflow.rust,state.frontier-below.go,state.frontier-below.rust
+regression: forged WRPI and caller-selected warm views cannot grant authority
+regression: stable journal reads and canonical store ordinals are enforced at every process path
+conformance: shared corpus covers every accepted envelope/node/rule and specified rejection class in both Checkers
+conformance: Checker Contract candidate identity=1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65 Foundation Root=522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e

@@ -1,0 +1,42 @@
+{
+  "guards": [
+    {
+      "after": {
+        "kind": "absent"
+      },
+      "before": {
+        "kind": "absent"
+      },
+      "name": "corpus-platform kernel lock",
+      "path": "corpus-platform/kernel.lock",
+      "unchanged": true
+    },
+    {
+      "after": {
+        "kind": "absent"
+      },
+      "before": {
+        "kind": "absent"
+      },
+      "name": "official corpus head",
+      "path": "corpus-platform/official/head",
+      "unchanged": true
+    },
+    {
+      "after": {
+        "kind": "directory",
+        "sha256": "11f2bfebf3c108e647e1467efe0a06a72dc489f5ffe8f66df819aa24d00de663"
+      },
+      "before": {
+        "kind": "directory",
+        "sha256": "11f2bfebf3c108e647e1467efe0a06a72dc489f5ffe8f66df819aa24d00de663"
+      },
+      "name": "corpus-platform module",
+      "path": "corpus-platform",
+      "unchanged": true
+    }
+  ],
+  "release_version": "kernel-v1.0.0",
+  "schema": "wrela-kernel-publication-evidence/v1",
+  "source_revision": "1d0c19d568ec77d0dd3bbd27c05b9ec95d04a70b"
+}

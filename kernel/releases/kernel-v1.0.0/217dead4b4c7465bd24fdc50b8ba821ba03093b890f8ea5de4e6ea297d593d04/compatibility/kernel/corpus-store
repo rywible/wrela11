@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Atomic coordinator for two independently persistent Required Checkers."""
+import fcntl, os, re, shutil, stat, subprocess, sys, tempfile
+
+CHECKPOINT = re.compile(r"sha256:([0-9]+):([0-9a-f]{64})\Z")
+ACTIVE_ROOT = None
+PROPOSAL = re.compile(r"PROPOSE claim=(?P<claim>[0-9a-f]{64}) proof=(?P<proof>[0-9a-f]{64}) checkpoint=(?P<checkpoint>sha256:(?P<count>[0-9]+):(?P<digest>[0-9a-f]{64})) frontier=(?P<frontier>[0-9a-f]+)\n\Z")
+PREPARED = re.compile(r"PREPARED claim=(?P<claim>[0-9a-f]{64}) proof=(?P<proof>[0-9a-f]{64}) checkpoint=(?P<checkpoint>sha256:(?P<count>[0-9]+):(?P<digest>[0-9a-f]{64})) frontier=(?P<frontier>[0-9a-f]+)\n\Z")
+
+def fail(message, code=1): print(message); raise SystemExit(code)
+def commands():
+    explicit = [os.environ.get("WRELA_RUST_CHECKER"), os.environ.get("WRELA_GO_CHECKER")]
+    if all(explicit): return explicit
+    if ACTIVE_ROOT:
+        try:
+            saved = open(os.path.join(ACTIVE_ROOT, ".checkers"), encoding="utf-8").read().splitlines()
+            if len(saved) == 2: return saved
+        except OSError: pass
+        directory = os.path.dirname(ACTIVE_ROOT)
+        nearby = [os.path.join(directory, "wrela-check-rust"), os.path.join(directory, "wrela-check-go")]
+        if all(os.access(item, os.X_OK) for item in nearby): return nearby
+    return ["wrela-check-rust", "wrela-check-go"]
+def run(command, args, timeout=10):
+    try:
+        result = subprocess.run([command, *args], capture_output=True, timeout=timeout)
+        return result.returncode, result.stdout
+    except (OSError, subprocess.TimeoutExpired): return -1, b""
+def agree(results, label):
+    if results[0] != results[1]: fail(f"CHECKER DIVERGENCE: {label} rust={results[0]} go={results[1]}", 2)
+    if results[0][0] != 0: fail(f"FAILURE: both Required Checkers rejected {label}")
+    return results[0][1]
+def resolve_store(supplied, creating=False):
+    absolute = os.path.abspath(supplied)
+    if creating: return os.path.join(os.path.realpath(os.path.dirname(absolute)), os.path.basename(absolute))
+    if stat.S_ISLNK(os.lstat(absolute).st_mode): fail("FAILURE: store path must not be a symbolic link")
+    resolved = os.path.realpath(absolute)
+    if not stat.S_ISDIR(os.stat(resolved).st_mode): fail("FAILURE: store must be a directory")
+    return resolved
+def current(root):
+    link = os.path.join(root, "current")
+    if not os.path.islink(link): fail("FAILURE: missing atomic generation pointer")
+    name = os.readlink(link); match = re.fullmatch(r"generation-([0-9]{20})-([0-9a-f]{64})(?:-[0-9a-f]{16})?", name)
+    target = os.path.join(root, name)
+    if not match or not stat.S_ISDIR(os.lstat(target).st_mode): fail("FAILURE: malformed published generation")
+    return os.path.join(root, name), int(match.group(1)), match.group(2)
+def fsync_dirs(root):
+    for directory, _, files in os.walk(root, topdown=False):
+        for name in files:
+            path = os.path.join(directory, name); info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode): fail("FAILURE: staged Checker view contains non-regular data")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW); os.fsync(fd); os.close(fd)
+        fd = os.open(directory, os.O_RDONLY); os.fsync(fd); os.close(fd)
+def publish(root, staging, count, digest):
+    name = f"generation-{count:020d}-{digest}"
+    if os.path.exists(os.path.join(root,name)): name += "-" + os.urandom(8).hex()
+    fsync_dirs(staging)
+    if os.environ.get("WRELA_STORE_INTERRUPT") == "before": raise OSError("injected interruption before publication")
+    os.rename(staging, os.path.join(root, name)); temporary = os.path.join(root, ".current-next-" + os.urandom(8).hex())
+    os.symlink(name, temporary); os.replace(temporary, os.path.join(root, "current"))
+    fd = os.open(root, os.O_RDONLY); os.fsync(fd); os.close(fd)
+    if os.environ.get("WRELA_STORE_INTERRUPT") == "after": raise OSError("injected interruption after publication")
+def snapshot_candidate(root, candidate):
+    data = open(candidate, "rb").read(1_048_577)
+    if len(data) > 1_048_576: fail("FAILURE: candidate exceeds resource limit")
+    directory = tempfile.mkdtemp(prefix=".candidate-", dir=root); path = os.path.join(directory, "candidate")
+    with open(path, "xb") as stream: stream.write(data); stream.flush(); os.fsync(stream.fileno())
+    os.chmod(path, 0o400); return directory, path
+def validate_views(generation, ordinal):
+    results = [run(c, ["--store-validate", os.path.join(generation, n), str(ordinal)]) for c, n in zip(commands(), ("rust", "go"))]
+    text = agree(results, "persistent views").decode("ascii", "strict").strip()
+    if not CHECKPOINT.fullmatch(text): fail("FAILURE: malformed persistent-view checkpoint")
+    return text
+def validated_current(root):
+    generation, ordinal, digest = current(root); checkpoint = validate_views(generation, ordinal)
+    match = CHECKPOINT.fullmatch(checkpoint)
+    if int(match.group(1)) != ordinal or match.group(2) != digest: fail("FAILURE: published generation binding is stale")
+    return generation, ordinal, digest, checkpoint
+def initialize(root):
+    if os.path.lexists(root): fail("FAILURE: Certified Corpus State already exists")
+    selected = commands(); os.makedirs(root)
+    with open(os.path.join(root, ".checkers"), "x", encoding="utf-8") as stream:
+        stream.write("\n".join(os.path.abspath(item) for item in selected)+"\n"); stream.flush(); os.fsync(stream.fileno())
+    staging = tempfile.mkdtemp(prefix=".generation-", dir=root)
+    try:
+        agree([run(c, ["--store-init", os.path.join(staging, n), "0"]) for c, n in zip(commands(), ("rust", "go"))], "store genesis")
+        checkpoint = validate_views(staging, 0); match = CHECKPOINT.fullmatch(checkpoint); publish(root, staging, 0, match.group(2))
+    finally:
+        if os.path.isdir(staging): shutil.rmtree(staging)
+def admit(root, candidate):
+    prior_generation, ordinal, _, prior = validated_current(root)
+    snapshots, candidate_snapshot = snapshot_candidate(root, candidate); staging = tempfile.mkdtemp(prefix=".generation-", dir=root)
+    try:
+        proposals = [run(c, ["--store-propose", os.path.join(prior_generation, n), candidate_snapshot, prior]) for c, n in zip(commands(), ("rust", "go"))]
+        proposal = agree(proposals, "proposal"); match = PROPOSAL.fullmatch(proposal.decode("ascii", "strict"))
+        if not match or int(match["count"]) != ordinal + 1: fail("FAILURE: malformed unanimous proposal")
+        prepared = [run(c, ["--store-prepare", os.path.join(prior_generation, n), candidate_snapshot, prior, match["checkpoint"], os.path.join(staging, n), str(ordinal + 1)]) for c, n in zip(commands(), ("rust", "go"))]
+        result = agree(prepared, "prepared generation"); prepared_match = PREPARED.fullmatch(result.decode("ascii", "strict"))
+        if not prepared_match or prepared_match.groupdict() != match.groupdict(): fail("FAILURE: prepared views do not match unanimous proposal")
+        checkpoint = validate_views(staging, ordinal + 1)
+        if checkpoint != match["checkpoint"]: fail("FAILURE: prepared checkpoint changed before publication")
+        publish(root, staging, ordinal + 1, match["digest"]); print(f"ADMITTED claim={match['claim']} proof={match['proof']} checkpoint={match['checkpoint']}")
+    finally:
+        shutil.rmtree(snapshots, ignore_errors=True)
+        if os.path.isdir(staging): shutil.rmtree(staging)
+def warm(root, candidate):
+    generation, ordinal, digest = current(root); snapshots, path = snapshot_candidate(root, candidate)
+    try:
+        expected = f"sha256:{ordinal}:{digest}"
+        results = [run(c, ["--store-warm", os.path.join(generation, n), path, str(ordinal), expected]) for c, n in zip(commands(), ("rust", "go"))]
+        print(agree(results, "warm dependency lookup").decode("ascii", "strict"), end="")
+    finally: shutil.rmtree(snapshots, ignore_errors=True)
+def reconstruct(source, destination, mode):
+    if mode == "replay": source_generation, ordinal, _, expected = validated_current(source)
+    else:
+        source_generation, ordinal, digest = current(source); expected = f"sha256:{ordinal}:{digest}"
+    if os.path.lexists(destination): fail("FAILURE: destination already exists")
+    os.makedirs(destination); shutil.copyfile(os.path.join(source,".checkers"),os.path.join(destination,".checkers")); staging = tempfile.mkdtemp(prefix=".generation-", dir=destination)
+    try:
+        action = "--store-replay" if mode == "replay" else "--store-rebuild"
+        output = agree([run(c, [action, os.path.join(source_generation, n), os.path.join(staging, n), str(ordinal), expected], 30) for c, n in zip(commands(), ("rust", "go"))], mode)
+        checkpoint = validate_views(staging, ordinal)
+        if checkpoint != expected: fail("FAILURE: reconstruction changed source checkpoint")
+        match = CHECKPOINT.fullmatch(checkpoint); publish(destination, staging, ordinal, match.group(2)); print(output.decode("ascii", "strict"), end="")
+    finally:
+        if os.path.isdir(staging): shutil.rmtree(staging)
+def rebuild_in_place(root):
+    source_generation, ordinal, digest = current(root); expected=f"sha256:{ordinal}:{digest}"; staging=tempfile.mkdtemp(prefix=".generation-",dir=root)
+    try:
+        output=agree([run(c,["--store-rebuild",os.path.join(source_generation,n),os.path.join(staging,n),str(ordinal),expected],30) for c,n in zip(commands(),("rust","go"))],"rebuild")
+        checkpoint=validate_views(staging,ordinal)
+        if checkpoint != expected: fail("FAILURE: rebuild changed source checkpoint")
+        match=CHECKPOINT.fullmatch(checkpoint);publish(root,staging,ordinal,match.group(2));print(output.decode("ascii","strict"),end="")
+    finally:
+        if os.path.isdir(staging):shutil.rmtree(staging)
+def main():
+    global ACTIVE_ROOT
+    if len(sys.argv) not in (3, 4): fail("usage: corpus-store COMMAND STORE [CANDIDATE|DESTINATION]")
+    command = sys.argv[1]; root = resolve_store(sys.argv[2], command == "init"); ACTIVE_ROOT = root
+    if command == "init": initialize(root); return
+    lock_fd = os.open(os.path.join(root, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "a+b") as lock:
+        lock_stat = os.fstat(lock.fileno())
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1: fail("FAILURE: aliased store lock")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if command == "checkpoint": _, _, _, checkpoint = validated_current(root); print(checkpoint)
+        elif command == "admit" and len(sys.argv) == 4: admit(root, sys.argv[3])
+        elif command == "validate" and len(sys.argv) == 4: warm(root, sys.argv[3])
+        elif command == "replay" and len(sys.argv) == 4: reconstruct(root, resolve_store(sys.argv[3], True), command)
+        elif command == "rebuild" and len(sys.argv) == 3: rebuild_in_place(root)
+        else: fail("FAILURE: invalid corpus-store command")
+if __name__ == "__main__":
+    try: main()
+    except (OSError, UnicodeError) as error: fail(f"FAILURE: {error}")

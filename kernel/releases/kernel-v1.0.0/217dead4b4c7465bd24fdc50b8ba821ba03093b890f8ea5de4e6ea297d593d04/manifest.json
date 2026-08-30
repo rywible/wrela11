@@ -1,0 +1,403 @@
+{
+  "compatibility": {
+    "adversarial": {
+      "cases": 160,
+      "corpus_sha256": "94a78d7ceb5fbf3d3de7d4cc1f46b1ecce22521342dae030f596cf0f17f6a3e4",
+      "seed": "f007c0de"
+    },
+    "candidate_record": "compatibility/kernel/docs/checker-contract-v1-candidate.txt",
+    "checker_contract_id": "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
+    "conformance_corpus_version": 1,
+    "conformance_vector_digest": "sha256:780e7c067aefd211fd450c582c7f5bc3c9c59598a20427bda644c0b3070fd993",
+    "foundation_root": "522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e",
+    "normative_spec": "compatibility/kernel/docs/checker-contract-v1.md",
+    "normative_spec_sha256": "10b4c29b333ab12ee862142fd30e2d452d7d0614fb5c94dccdb515618e3f9b71",
+    "process_protocol_version": 1
+  },
+  "complete_replay": {
+    "available_targets": [
+      "darwin-arm64",
+      "linux-arm64"
+    ],
+    "command": "./replay TARGET",
+    "published_evidence": [
+      {
+        "path": "replay-evidence/darwin-arm64.txt",
+        "sha256": "a1b75201339f184481374bd35ecd388a26f9ff5484974a43c47225df8c39a0b3",
+        "status": "passed",
+        "target": "darwin-arm64"
+      },
+      {
+        "path": "replay-evidence/linux-arm64.txt",
+        "sha256": "eb3b2b92f064043f2a7cd3dab5000cadae2b6d3e6f6136ab136a929ea31811ee",
+        "status": "passed",
+        "target": "linux-arm64"
+      }
+    ],
+    "scope": [
+      "complete Checker Contract",
+      "cold and warm Certified Corpus State replay",
+      "malformed and hostile inputs",
+      "accepted and rejected conformance vectors"
+    ]
+  },
+  "files": [
+    {
+      "mode": "0644",
+      "path": "README.md",
+      "sha256": "cbd659d97da4c9dad272dfc8dc2d61eeb7ae38987457e431cb689ff876587d62",
+      "size": 2556
+    },
+    {
+      "mode": "0755",
+      "path": "artifacts/darwin-arm64/wrela-check-go",
+      "sha256": "72a4a70a139111b73241cce68b85d6dbd06ba04ed8380456e9a24d984e9822e8",
+      "size": 3082530
+    },
+    {
+      "mode": "0755",
+      "path": "artifacts/darwin-arm64/wrela-check-rust",
+      "sha256": "d15fd5118f4690003c6a06f08e733aea9162c41d768f30177215262bc3fdf36d",
+      "size": 475520
+    },
+    {
+      "mode": "0755",
+      "path": "artifacts/linux-arm64/wrela-check-go",
+      "sha256": "aefc6d9e806865ff711e473cf1b7ddc2a3649108e8ba7c43cec59be470b2a49a",
+      "size": 3078563
+    },
+    {
+      "mode": "0755",
+      "path": "artifacts/linux-arm64/wrela-check-rust",
+      "sha256": "f656b63a937c75ee5425f5274cabfb3b8fea70c12f0df50b491d1aabfcaa41a5",
+      "size": 540912
+    },
+    {
+      "mode": "0644",
+      "path": "build-evidence/darwin-arm64/go.json",
+      "sha256": "055a8198c081718b2513f2f1c6a1188afe0723ab8176772ea7a619a4a9a757a7",
+      "size": 657
+    },
+    {
+      "mode": "0644",
+      "path": "build-evidence/darwin-arm64/rust.json",
+      "sha256": "6a8248c5e5bb58fe3ad6cc582667ebcfaa2053c3be4d99c879b0612c70593b38",
+      "size": 898
+    },
+    {
+      "mode": "0644",
+      "path": "build-evidence/linux-arm64/go.json",
+      "sha256": "56e3644227986f9e0c54c75cddbb52c83e6ee161f3e66993d889e8a8ec4f4d45",
+      "size": 654
+    },
+    {
+      "mode": "0644",
+      "path": "build-evidence/linux-arm64/rust.json",
+      "sha256": "a498b32fce047462bde19959a9b511c93c8c990db0fbe8b6660705865d6c29e1",
+      "size": 1124
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/README.md",
+      "sha256": "7eb8df9f7dca68e5cafb0d5cb3f68fcaa22e890d05bc7769587625468d24d7de",
+      "size": 751
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/check",
+      "sha256": "109d0734e56ee95002990d114746c75d3fb66b37dfbf0505e922056c852a33cf",
+      "size": 490
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/checkers/go/main.go",
+      "sha256": "8972ca2b4771eff9e9b5e450ede789ec97578e04c7c933a74efa49faf557b8bd",
+      "size": 89837
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/checkers/rust/main.rs",
+      "sha256": "bd1d056b8ad8968de1c1610e4ced97eff5b572807fab046d1dcc1f3d90825111",
+      "size": 98689
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/corpus-admit",
+      "sha256": "75df718690d786bcb534196d42f0f29b08f94b34c6e9c3e799ea7fdd44fa6ac1",
+      "size": 10053
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/corpus-store",
+      "sha256": "e4e4108e25abb6146a4bc7d5c248cdaf9f4683fa3ef52343c9343047d0ff85dc",
+      "size": 11028
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/docs/checker-contract-v1-candidate.txt",
+      "sha256": "0ac993c666bb3486dc9ed77f379871fd5b1a6412bb801ec7e83b2d5762090361",
+      "size": 665
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/docs/checker-contract-v1.md",
+      "sha256": "10b4c29b333ab12ee862142fd30e2d452d7d0614fb5c94dccdb515618e3f9b71",
+      "size": 46441
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/alternate-proof.hex",
+      "sha256": "d846723f1aa1b29adeb6b7dfae7bac25b31eb2662843528386d7bd69b3fa7739",
+      "size": 413
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/checker-contract-v1-coverage.tsv",
+      "sha256": "0cec289a676dc56c456940a18a2788b9d6465a836328cca0e2196a4a055af445",
+      "size": 7653
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/f0-03-replacement-z-equals-y.hex",
+      "sha256": "ed044cddc08545bf388e9f9534fb89dddd1ec704fa0ee21f750373760adf343b",
+      "size": 2011
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/f0-05-frontier.tsv",
+      "sha256": "11e5f1f7b2189c60ce0060d975667d5fee614e94a1d4837ba81687f8a7a879ac",
+      "size": 697
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/golden.hex",
+      "sha256": "5609535cf60cd727f3d64d69b58e32ca5260933d3b5b1d5e6e6d771d69d6332c",
+      "size": 267
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/reject-invalid-proof.hex",
+      "sha256": "692b219eef7f6c30403fc405551ba4cb3a33d69ae995d11b674bf58a2dd80f24",
+      "size": 141
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/reject-malformed.hex",
+      "sha256": "9f996a7395c86e885c87c8d740113f62639f933f8743f5e1278db7d814e1b6df",
+      "size": 141
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/reject-trailing.hex",
+      "sha256": "758a24bf42e73022a803d57176e5cf0f6c290974efd4dc3956d66808b29751e9",
+      "size": 143
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/reject-truncated.hex",
+      "sha256": "9ab7a752b882f959cdfe76fa79a8005b6397258e529bd9b5f986893eb0d633ab",
+      "size": 139
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/testdata/reject-unknown-tag.hex",
+      "sha256": "7d0fbcfd103ed610b425c325242fa110fca564f4c5eda597a44c5a49d847a874",
+      "size": 141
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/admission-checker-double.py",
+      "sha256": "cf2fa92c2afd947aa364e62ce8c35d4d38c322f60bde13128fd177c1388b776a",
+      "size": 2356
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/admission.sh",
+      "sha256": "078e89f0cbd73be9857406d0d814a8e729b514261dcad36eb9b60d35839a2f35",
+      "size": 14289
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/adversarial-checkers.py",
+      "sha256": "96af5199313b4186dd9025e6d5248ee8fcb59d183c7dccf35a8e47cb36b6109f",
+      "size": 6852
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/audit-contract-coverage.py",
+      "sha256": "48515cb98f183003b24f5e452cfd4e24f4f83a5bc2e923b5687cadb52ab105a8",
+      "size": 3924
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/conformance.sh",
+      "sha256": "d7ea26880525bac3d9a0a937dd72522b9631ac13bbc8470a67a1fb2acb366c8c",
+      "size": 11409
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/contract-candidate.sh",
+      "sha256": "b814ac7d38e7346aeaf2982632ec9a089d7ff12fbd6240a181e7f3741d04a2a2",
+      "size": 2229
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/divergent-checker.sh",
+      "sha256": "9a3d4f0e1685128628d336244793eb5a0bf3665e40a9e0470e03ee03ce701d5a",
+      "size": 175
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/generate-f0-02-vectors.py",
+      "sha256": "a8ab27abb5ffc15f918b394a8b475f0b5f46a7031ef861c41dc41bd250ceb093",
+      "size": 15447
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/generate-f0-03-vectors.py",
+      "sha256": "0ba5d62375b75d1b133081b4df12605006fdb5dd299687ceb203c8725fc288c0",
+      "size": 13827
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/generate-f0-04-vectors.py",
+      "sha256": "25344aa8ad92b187ffe7b2fd3c9b919a9f2d66a7afc95186310f73139cb52433",
+      "size": 39021
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/generate-f0-05-large-frontier.py",
+      "sha256": "92873ed77b0119b660543c1806f4555f4f47d530de53fb0d06d9106b1e2aa5e3",
+      "size": 588
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/generate-rule-mode-pairs.py",
+      "sha256": "0fd489c78fda873181040d8fb0f2efb7fcd908c2e3d8cdb27de0fc6fffc46681",
+      "size": 3108
+    },
+    {
+      "mode": "0755",
+      "path": "compatibility/kernel/tests/persistence.sh",
+      "sha256": "4076162d8ce958d8f9e5d2dbdeb077408fb8d4a0090664b59a80dde2609d56b8",
+      "size": 22465
+    },
+    {
+      "mode": "0644",
+      "path": "compatibility/kernel/tests/review-regressions.py",
+      "sha256": "ea8ec254e39e7e091f6f98f86707d545b87025bcf833186888252384c0c6769f",
+      "size": 43268
+    },
+    {
+      "mode": "0644",
+      "path": "publication-evidence.json",
+      "sha256": "f2d814362918408b3d7e0082f51edd8a469c54155ea9bb3654389683ae7de019",
+      "size": 1022
+    },
+    {
+      "mode": "0755",
+      "path": "replay",
+      "sha256": "c30b29df2aa346e257ad4a1a5f18310b887e9201a0ba666c145b2083a55d15bb",
+      "size": 2331
+    },
+    {
+      "mode": "0644",
+      "path": "replay-evidence/darwin-arm64.txt",
+      "sha256": "a1b75201339f184481374bd35ecd388a26f9ff5484974a43c47225df8c39a0b3",
+      "size": 12855
+    },
+    {
+      "mode": "0644",
+      "path": "replay-evidence/linux-arm64.txt",
+      "sha256": "eb3b2b92f064043f2a7cd3dab5000cadae2b6d3e6f6136ab136a929ea31811ee",
+      "size": 1294
+    },
+    {
+      "mode": "0644",
+      "path": "source-revision.txt",
+      "sha256": "3a3a2b545f9939534775d6b918444f3084d8ef8e43f97ced1ce60ab553977bd2",
+      "size": 41
+    },
+    {
+      "mode": "0755",
+      "path": "verify-release",
+      "sha256": "60273346332cee3413f84195ce0c4087a4ead83c0df15e23f07a1c0cf744b254",
+      "size": 22491
+    }
+  ],
+  "public_process_boundary": "README.md",
+  "publication_evidence": "publication-evidence.json",
+  "release_version": "kernel-v1.0.0",
+  "schema": "wrela-kernel-release/v1",
+  "source_revision": "1d0c19d568ec77d0dd3bbd27c05b9ec95d04a70b",
+  "targets": {
+    "darwin-arm64": {
+      "architecture": "arm64",
+      "operating_system": "darwin",
+      "purpose": "local Corpus Agent SDK development and release verification",
+      "required_checkers": {
+        "go": {
+          "build_evidence": "build-evidence/darwin-arm64/go.json",
+          "language": "go",
+          "path": "artifacts/darwin-arm64/wrela-check-go",
+          "sha256": "72a4a70a139111b73241cce68b85d6dbd06ba04ed8380456e9a24d984e9822e8",
+          "size": 3082530,
+          "toolchain": {
+            "cgo_enabled": "0",
+            "compiler": "go",
+            "goarch": "arm64",
+            "goos": "darwin",
+            "identity": "go version go1.26.3 darwin/arm64"
+          }
+        },
+        "rust": {
+          "build_evidence": "build-evidence/darwin-arm64/rust.json",
+          "language": "rust",
+          "path": "artifacts/darwin-arm64/wrela-check-rust",
+          "sha256": "d15fd5118f4690003c6a06f08e733aea9162c41d768f30177215262bc3fdf36d",
+          "size": 475520,
+          "toolchain": {
+            "compiler": "rustc",
+            "identity": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6",
+            "target": "aarch64-apple-darwin"
+          }
+        }
+      }
+    },
+    "linux-arm64": {
+      "architecture": "arm64",
+      "operating_system": "linux",
+      "purpose": "Fly.io Corpus Agent SDK service deployment",
+      "required_checkers": {
+        "go": {
+          "build_evidence": "build-evidence/linux-arm64/go.json",
+          "language": "go",
+          "path": "artifacts/linux-arm64/wrela-check-go",
+          "sha256": "aefc6d9e806865ff711e473cf1b7ddc2a3649108e8ba7c43cec59be470b2a49a",
+          "size": 3078563,
+          "toolchain": {
+            "cgo_enabled": "0",
+            "compiler": "go",
+            "goarch": "arm64",
+            "goos": "linux",
+            "identity": "go version go1.26.3 darwin/arm64"
+          }
+        },
+        "rust": {
+          "build_evidence": "build-evidence/linux-arm64/rust.json",
+          "language": "rust",
+          "path": "artifacts/linux-arm64/wrela-check-rust",
+          "sha256": "f656b63a937c75ee5425f5274cabfb3b8fea70c12f0df50b491d1aabfcaa41a5",
+          "size": 540912,
+          "toolchain": {
+            "compiler": "rustc",
+            "identity": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6",
+            "linker": "rust-lld",
+            "linker_identity": "LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git dcc3606807c989700e0ac1cac18c31741bcd40d9) (compatible with GNU linkers)",
+            "target": "aarch64-unknown-linux-musl"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "schema": "wrela-kernel-release-definition/v1",
+  "release_version": "kernel-v1.0.0",
+  "source_revision": "1d0c19d568ec77d0dd3bbd27c05b9ec95d04a70b",
+  "targets": [
+    {
+      "architecture": "arm64",
+      "goarch": "arm64",
+      "goos": "darwin",
+      "name": "darwin-arm64",
+      "operating_system": "darwin",
+      "purpose": "local Corpus Agent SDK development and release verification",
+      "rust_target": "aarch64-apple-darwin"
+    },
+    {
+      "architecture": "arm64",
+      "goarch": "arm64",
+      "goos": "linux",
+      "name": "linux-arm64",
+      "operating_system": "linux",
+      "purpose": "Fly.io Corpus Agent SDK service deployment",
+      "rust_linker": "rust-lld",
+      "rust_target": "aarch64-unknown-linux-musl"
+    }
+  ],
+  "retained_replay_evidence": [
+    {
+      "path": "release-definitions/evidence/kernel-v1.0.0-linux-arm64.txt",
+      "target": "linux-arm64"
+    }
+  ],
+  "publication_guards": [
+    {
+      "name": "corpus-platform kernel lock",
+      "path": "corpus-platform/kernel.lock"
+    },
+    {
+      "name": "official corpus head",
+      "path": "corpus-platform/official/head"
+    },
+    {
+      "name": "corpus-platform module",
+      "path": "corpus-platform"
+    }
+  ]
+}

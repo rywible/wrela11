@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "dependencies": [
+    {
+      "from": "integration",
+      "to": "wrela",
+      "scope": "production",
+      "surface": "public"
+    },
+    {
+      "from": "wrela",
+      "to": "kernel",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "kernel",
+      "to": "integration",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "corpus-platform",
+      "to": "kernel",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "kernel",
+      "to": "wrela",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "wrela",
+      "to": "integration",
+      "scope": "production",
+      "surface": "public"
+    },
+    {
+      "from": "integration",
+      "to": "kernel",
+      "scope": "test",
+      "surface": "source"
+    },
+    {
+      "from": "corpus-platform",
+      "to": "wrela",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "kernel",
+      "to": "corpus-platform",
+      "scope": "production",
+      "surface": "source"
+    },
+    {
+      "from": "corpus-platform",
+      "to": "integration",
+      "scope": "production",
+      "surface": "public"
+    }
+  ]
+}

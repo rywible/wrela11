@@ -1,0 +1,7 @@
+/kernel/ @rywible
+/corpus-platform/kernel.lock @rywible
+/policy/ @rywible
+/tools/repository-policy @rywible
+/.github/workflows/change-firewall.yml @rywible
+/integration/tests/repository-policy.sh @rywible
+/integration/tests/change-firewall-guidance.sh @rywible

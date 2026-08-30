@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "dependencies": [
+    {
+      "from": "kernel",
+      "to": "database",
+      "scope": "production",
+      "surface": "source"
+    }
+  ]
+}

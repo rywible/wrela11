@@ -12,6 +12,10 @@ Use the five standard triage roles. See `docs/agents/triage-labels.md`.
 
 This is a single-context repository using root `CONTEXT.md` and `docs/adr/`. See `docs/agents/domain.md`.
 
+### Change firewall
+
+For cross-module dependencies, CI routing, kernel authority or release changes, and platform kernel-lock adoption, run the executable policy and follow `docs/agents/change-firewall.md`.
+
 ### Module checks
 
 Work from the monorepo subfolder you are changing and run that module's `./check` command:

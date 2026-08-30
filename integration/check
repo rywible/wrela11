@@ -4,3 +4,5 @@ set -eu
 module=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$module/tests/monorepo-cutover.sh"
 "$module/tests/kernel-release-non-adoption.sh"
+"$module/tests/repository-policy.sh"
+"$module/tests/change-firewall-guidance.sh"

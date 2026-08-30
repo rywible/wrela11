@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+module=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+"$module/tests/monorepo-cutover.sh"

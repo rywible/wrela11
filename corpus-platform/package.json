@@ -1,0 +1,24 @@
+{
+  "name": "@wrela/corpus-platform",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./packages/authoring/src/index.ts",
+    "./protocol": "./packages/protocol/src/index.ts",
+    "./http": "./apps/server/src/http.ts",
+    "./mcp": "./apps/server/src/mcp.ts"
+  },
+  "bin": {
+    "wrela-corpus": "./apps/cli/src/main.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && node --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.3.0",
+    "typescript": "5.9.2"
+  }
+}

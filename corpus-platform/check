@@ -2,4 +2,6 @@
 set -eu
 
 module=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-test -f "$module/README.md"
+cd "$module"
+
+node --run check

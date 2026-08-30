@@ -1,0 +1,44 @@
+export {
+  AUTHORING_PROTOCOL_VERSION,
+  type DiagnosticEnvelope,
+  type OperationEnvelope,
+  type OperationRequest,
+  type SuccessEnvelope,
+} from "../../protocol/src/index.ts";
+export {
+  createOperationService,
+  type CorpusOperations,
+  type OperationContext,
+  type OperationDescriptor,
+  type OperationDefinition,
+} from "./operation.ts";
+export {
+  createDiscoveredOperationService,
+  discoverOperationDefinitions,
+} from "./operation-discovery.ts";
+export {
+  type CorpusCompatibility,
+  type CorpusState,
+  type KernelReleaseIdentity,
+} from "./state.ts";
+export { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
+export type {
+  CorpusStatusInput,
+  CorpusStatusResult,
+} from "./operations/corpus-status.operation.ts";
+
+import { createDiscoveredOperationService } from "./operation-discovery.ts";
+import { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
+
+export interface FixtureCorpusOperationOptions {
+  readonly additionalOperationDirectories?: readonly URL[];
+}
+
+export async function createFixtureCorpusOperations(
+  options: FixtureCorpusOperationOptions = {},
+) {
+  return createDiscoveredOperationService(FIXTURE_CORPUS_STATE, [
+    new URL("./operations/", import.meta.url),
+    ...(options.additionalOperationDirectories ?? []),
+  ]);
+}

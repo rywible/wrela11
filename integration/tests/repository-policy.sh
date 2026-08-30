@@ -551,3 +551,47 @@ result invalid'
 }
 
 printf '%s\n' 'Regression Case: malformed inspected manifests fail closed'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/mts-source-bypass" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' ".mts source bypass policy exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=kernel->corpus-platform scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=kernel/src/main.mts
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' '.mts source dependency diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: .mts cross-module imports are discovered'
+
+set +e
+actual=$(
+  "$policy" \
+    --repository "$fixtures/repos/cts-source-bypass" \
+    --dependencies "$fixtures/no-dependencies.json" 2>&1
+)
+status=$?
+set -e
+[ "$status" -eq 1 ] || {
+  printf '%s\n' ".cts source bypass policy exited $status, expected 1" >&2
+  exit 1
+}
+expected='dependency forbidden edge=corpus-platform->kernel scope=production surface=source reason=undeclared-and-forbidden-cross-module-reference origin=corpus-platform/src/main.cts
+result forbidden'
+[ "$actual" = "$expected" ] || {
+  printf '%s\n' '.cts source dependency diagnostic differed' >&2
+  printf '%s\n' "$actual" >&2
+  exit 1
+}
+
+printf '%s\n' 'Regression Case: .cts cross-module imports are discovered'

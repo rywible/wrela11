@@ -31,10 +31,12 @@ SCOPES = {"production", "release-gate", "test"}
 SURFACES = {"public", "release", "source"}
 SOURCE_SUFFIXES = {
     ".cjs",
+    ".cts",
     ".go",
     ".js",
     ".jsx",
     ".mjs",
+    ".mts",
     ".py",
     ".rs",
     ".ts",
@@ -91,7 +93,16 @@ def source_scope(path: Path) -> str:
 
 
 def source_specifiers(path: Path, text: str) -> list[str]:
-    if path.suffix in {".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"}:
+    if path.suffix in {
+        ".cjs",
+        ".cts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".mts",
+        ".ts",
+        ".tsx",
+    }:
         return [match.group(1) for match in JS_IMPORT.finditer(text)]
     if path.suffix == ".rs":
         return [match.group(1) for match in RUST_SOURCE_REFERENCE.finditer(text)]

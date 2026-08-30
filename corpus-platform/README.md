@@ -114,18 +114,20 @@ The fixture exposes `corpus_search`, `corpus_index_status`, `corpus_delete_index
 }
 ```
 
-`exact` matches a complete lowercased identity, Name Binding key, or display label. `prefix` matches a prefix of one of those complete terms. `token` requires every lowercase ASCII alphanumeric token in the query to occur in the indexed identity, target kind, key, or display label. Results use one stable bytewise order derived from Name Binding key, target kind, and target identity; there is no score, embedding, external service, locale-sensitive collation, or nondeterministic ranking.
+`exact` matches a complete schema-normalized identity, Name Binding key, or display label. `prefix` matches a prefix of one of those complete terms. Search Overlay schema 1 folds only ASCII `A` through `Z` to `a` through `z` and preserves every other UTF-16 code unit; it never delegates case conversion to the host Unicode table. `token` requires every schema-normalized ASCII alphanumeric token in the query to occur in the indexed identity, target kind, key, or display label. Results use one stable bytewise order derived from Name Binding key, target kind, and target identity; there is no score, embedding, external service, locale-sensitive collation, or nondeterministic ranking.
 
-Each successful search identifies the active index generation, source Corpus Root, catalog revision, and Search Overlay schema. Pages report the requested limit, total and returned counts, and an optional opaque cursor. A cursor is bound to the exact immutable generation, mode, normalized query, and next offset, so it cannot be replayed against another result set.
+Each successful search identifies the active index generation, source Corpus Root, catalog revision, and Search Overlay schema. Pages report the requested limit, total and returned counts, and an optional opaque cursor. A cursor carries a fixed-size SHA-256 digest of the normalized query's canonical JSON string, plus the exact immutable generation, mode, and next offset. Every emitted cursor therefore remains inside the public cursor bound and cannot be replayed against another query or result set.
 
 The published synchronous bounds are part of the recorded build configuration:
 
 - 1,000 Formal Corpus records and 32,000 catalog bindings per build;
-- 32 bindings, 128 tokens, and 64 UTF-8 bytes per token in one search document;
+- 256 UTF-8 bytes per identity and 512 each per catalog key or display label;
+- 32 bindings, 16,384 pre-normalization source bytes, 128 tokens, and 64 UTF-8 bytes per token in one search document;
+- 4,194,304 pre-normalization source bytes in one generation;
 - 256 UTF-8 bytes per query, 1,024 UTF-8 bytes per cursor, and 50 results per page; and
 - three compare-and-swap attempts for a conflicting delete or rebuild.
 
-Every generation is complete immutable JSON content derived only from its source snapshot, schema, and recorded configuration. Its SHA-256 content digest is also its generation identity. The store verifies that identity before retention, uploads immutable content before publication, and swaps the search head conditionally. Rebuilding an unchanged source therefore produces byte-identical content and the same generation even though the mutable head revision advances.
+The builder enforces source-string and aggregate source-byte bounds before normalization or token extraction. Every generation is complete immutable JSON content derived only from its source snapshot, schema, and recorded configuration. Its SHA-256 content digest is also its generation identity. A rebuild reads its candidate head before capturing the source snapshot, uploads immutable content before publication, and swaps the search head conditionally; a conflict retries from a newly ordered head/source pair. The store verifies generation identity before retention. Rebuilding an unchanged source therefore produces byte-identical content and the same generation even though the mutable head revision advances.
 
 `corpus_delete_index` atomically clears only the active search-head pointer. General search then returns `index_unavailable`; `corpus_index_status` reports no active index. The `SearchOverlaySource` boundary owns durable exact `inspectExact` and `resolveExactName` reads separately, so deleting or rebuilding the projection cannot mutate or hide the Formal Corpus or catalog. Immutable generations left unreachable by a head change are safe for later disposal.
 

@@ -38,12 +38,32 @@ class ConflictingSearchOverlayStore implements SearchOverlayStore {
 
 class GatedSearchOverlayStore implements SearchOverlayStore {
   readonly #store = new InMemorySearchOverlayStore();
+  #pauseNextHeadRead = false;
+  #headReadStarted: (() => void) | null = null;
+  #releaseHeadRead: (() => void) | null = null;
   #pauseNextSwap = false;
   #swapStarted: (() => void) | null = null;
   #releaseSwap: (() => void) | null = null;
   #pauseNextPut = false;
   #putStarted: (() => void) | null = null;
   #releasePut: (() => void) | null = null;
+
+  pauseNextHeadRead(): {
+    readonly started: Promise<void>;
+    readonly release: () => void;
+  } {
+    this.#pauseNextHeadRead = true;
+    const started = new Promise<void>((resolve) => {
+      this.#headReadStarted = resolve;
+    });
+    this.#releaseHeadRead = null;
+    return {
+      started,
+      release: () => {
+        this.#releaseHeadRead?.();
+      },
+    };
+  }
 
   pauseNextSwap(): {
     readonly started: Promise<void>;
@@ -79,7 +99,15 @@ class GatedSearchOverlayStore implements SearchOverlayStore {
     };
   }
 
-  readHead(): SearchHeadSnapshot {
+  async readHead(): Promise<SearchHeadSnapshot> {
+    if (this.#pauseNextHeadRead) {
+      this.#pauseNextHeadRead = false;
+      const release = new Promise<void>((resolve) => {
+        this.#releaseHeadRead = resolve;
+      });
+      this.#headReadStarted?.();
+      await release;
+    }
     return this.#store.readHead();
   }
 
@@ -309,6 +337,70 @@ test(
         activeGeneration: currentRebuild.indexGeneration,
         activeCatalogRevision: 4,
         slowSnapshotReads: 2,
+        newNameResults: 1,
+      },
+    );
+  },
+);
+
+test(
+  "a rebuild captures its source only after a delayed head read completes",
+  { timeout: 2_000 },
+  async () => {
+    const fixtureSource = createFixtureSearchOverlaySource();
+    const oldSnapshot = await fixtureSource.readSnapshot();
+    const newSnapshot: SearchOverlaySourceSnapshot = {
+      ...oldSnapshot,
+      catalogRevision: 4,
+      catalogBindings: oldSnapshot.catalogBindings.map((binding) =>
+        binding.key === "wrela11/nat/successor"
+          ? { ...binding, key: "wrela11/nat/next" }
+          : binding,
+      ),
+    };
+    let currentSnapshot = oldSnapshot;
+    const mutableSource: SearchOverlaySource = {
+      ...fixtureSource,
+      readSnapshot() {
+        return currentSnapshot;
+      },
+    };
+    const newSource: SearchOverlaySource = {
+      ...fixtureSource,
+      readSnapshot() {
+        return newSnapshot;
+      },
+    };
+    const store = new GatedSearchOverlayStore();
+    await new SearchOverlay(mutableSource, store, "1").rebuild();
+    const slowOverlay = new SearchOverlay(mutableSource, store, "1");
+    const currentOverlay = new SearchOverlay(newSource, store, "1");
+
+    const gate = store.pauseNextHeadRead();
+    const delayedRebuild = slowOverlay.rebuild();
+    await gate.started;
+    currentSnapshot = newSnapshot;
+    const newerGeneration = await currentOverlay.rebuild();
+    gate.release();
+    await delayedRebuild;
+
+    const finalStatus = await currentOverlay.status();
+    const finalSearch = await currentOverlay.search({
+      mode: "exact",
+      query: "wrela11/nat/next",
+      limit: 10,
+    });
+    assert.deepEqual(
+      {
+        newerGeneration: newerGeneration.indexGeneration,
+        activeGeneration: finalStatus.activeIndex?.indexGeneration,
+        activeCatalogRevision: finalStatus.activeIndex?.catalogRevision,
+        newNameResults: totals(finalSearch),
+      },
+      {
+        newerGeneration: newerGeneration.indexGeneration,
+        activeGeneration: newerGeneration.indexGeneration,
+        activeCatalogRevision: 4,
         newNameResults: 1,
       },
     );

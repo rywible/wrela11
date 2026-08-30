@@ -132,6 +132,11 @@ export interface SearchOverlayBuildConfiguration {
   readonly maxDocuments: number;
   readonly maxCatalogBindings: number;
   readonly maxBindingsPerDocument: number;
+  readonly maxIdentityBytes: number;
+  readonly maxCatalogKeyBytes: number;
+  readonly maxDisplayLabelBytes: number;
+  readonly maxSourceBytesPerDocument: number;
+  readonly maxSourceBytesPerGeneration: number;
   readonly maxTokensPerDocument: number;
   readonly maxTokenBytes: number;
   readonly maxQueryBytes: number;
@@ -144,6 +149,11 @@ export const SEARCH_OVERLAY_BUILD_CONFIGURATION: SearchOverlayBuildConfiguration
     maxDocuments: 1_000,
     maxCatalogBindings: 32_000,
     maxBindingsPerDocument: 32,
+    maxIdentityBytes: 256,
+    maxCatalogKeyBytes: 512,
+    maxDisplayLabelBytes: 512,
+    maxSourceBytesPerDocument: 16_384,
+    maxSourceBytesPerGeneration: 4_194_304,
     maxTokensPerDocument: 128,
     maxTokenBytes: 64,
     maxQueryBytes: 256,
@@ -247,7 +257,7 @@ interface SearchCursor {
   readonly version: 1;
   readonly indexGeneration: string;
   readonly mode: CorpusSearchInput["mode"];
-  readonly query: string;
+  readonly queryDigest: string;
   readonly offset: number;
 }
 
@@ -266,12 +276,133 @@ function sha256Digest(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+function canonicalSearchQueryDigest(query: string): string {
+  return sha256Digest(new TextEncoder().encode(JSON.stringify(query)));
+}
+
 function targetKey(target: SearchTarget): string {
   return `${target.kind}:${target.identity}`;
 }
 
-function tokenize(value: string): readonly string[] {
-  return value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+function boundedSourceStringBytes(
+  value: string,
+  path: readonly (string | number)[],
+  maximum: number,
+  field: string,
+): number {
+  const actual = Buffer.byteLength(value, "utf8");
+  if (actual > maximum) {
+    throw new SearchOverlayBuildError(
+      path,
+      `at most ${maximum} UTF-8 bytes`,
+      actual,
+      `One Search Overlay source ${field} exceeds the deterministic pre-normalization byte bound.`,
+    );
+  }
+  return actual;
+}
+
+function validateSourceStringBounds(
+  snapshot: SearchOverlaySourceSnapshot,
+): void {
+  const documentBytesByTarget = new Map<string, number>();
+  const formalIndexByTarget = new Map<string, number>();
+  let generationBytes = 0;
+
+  snapshot.formalRecords.forEach((target, index) => {
+    const identityBytes = boundedSourceStringBytes(
+      target.identity,
+      ["formalRecords", index, "identity"],
+      SEARCH_OVERLAY_BUILD_CONFIGURATION.maxIdentityBytes,
+      "identity",
+    );
+    const key = targetKey(target);
+    formalIndexByTarget.set(key, index);
+    documentBytesByTarget.set(
+      key,
+      (documentBytesByTarget.get(key) ?? 0) + identityBytes,
+    );
+    generationBytes += identityBytes;
+  });
+
+  snapshot.catalogBindings.forEach((binding, index) => {
+    const targetIdentityBytes = boundedSourceStringBytes(
+      binding.target.identity,
+      ["catalogBindings", index, "target", "identity"],
+      SEARCH_OVERLAY_BUILD_CONFIGURATION.maxIdentityBytes,
+      "identity",
+    );
+    const keyBytes = boundedSourceStringBytes(
+      binding.key,
+      ["catalogBindings", index, "key"],
+      SEARCH_OVERLAY_BUILD_CONFIGURATION.maxCatalogKeyBytes,
+      "catalog key",
+    );
+    const displayLabelBytes =
+      binding.displayLabel === undefined
+        ? 0
+        : boundedSourceStringBytes(
+            binding.displayLabel,
+            ["catalogBindings", index, "displayLabel"],
+            SEARCH_OVERLAY_BUILD_CONFIGURATION.maxDisplayLabelBytes,
+            "display label",
+          );
+    const key = targetKey(binding.target);
+    const documentBytes =
+      (documentBytesByTarget.get(key) ?? targetIdentityBytes) +
+      keyBytes +
+      displayLabelBytes;
+    if (
+      documentBytes >
+      SEARCH_OVERLAY_BUILD_CONFIGURATION.maxSourceBytesPerDocument
+    ) {
+      throw new SearchOverlayBuildError(
+        formalIndexByTarget.has(key)
+          ? ["formalRecords", formalIndexByTarget.get(key) ?? index]
+          : ["catalogBindings", index, "target"],
+        `at most ${SEARCH_OVERLAY_BUILD_CONFIGURATION.maxSourceBytesPerDocument} UTF-8 source bytes per document`,
+        documentBytes,
+        "One Search Overlay document exceeds the deterministic pre-normalization source-byte bound.",
+      );
+    }
+    documentBytesByTarget.set(key, documentBytes);
+    generationBytes +=
+      targetIdentityBytes + keyBytes + displayLabelBytes;
+    if (
+      generationBytes >
+      SEARCH_OVERLAY_BUILD_CONFIGURATION.maxSourceBytesPerGeneration
+    ) {
+      throw new SearchOverlayBuildError(
+        ["source"],
+        `at most ${SEARCH_OVERLAY_BUILD_CONFIGURATION.maxSourceBytesPerGeneration} UTF-8 source bytes per generation`,
+        generationBytes,
+        "The Search Overlay source exceeds the deterministic pre-normalization generation-byte bound.",
+      );
+    }
+  });
+}
+
+function normalizeSearchText(
+  value: string,
+  searchOverlaySchema: string,
+): string {
+  if (searchOverlaySchema !== "1") {
+    throw new Error(
+      `Search Overlay schema ${searchOverlaySchema} has no text normalizer`,
+    );
+  }
+  return value.replace(/[A-Z]/g, (character) =>
+    String.fromCharCode(character.charCodeAt(0) + 32),
+  );
+}
+
+function tokenize(
+  value: string,
+  searchOverlaySchema: string,
+): readonly string[] {
+  return (
+    normalizeSearchText(value, searchOverlaySchema).match(/[a-z0-9]+/g) ?? []
+  );
 }
 
 function encodeCursor(cursor: SearchCursor): string {
@@ -295,8 +426,9 @@ function decodeCursor(value: string): SearchCursor | null {
       (decoded.mode !== "exact" &&
         decoded.mode !== "prefix" &&
         decoded.mode !== "token") ||
-      !("query" in decoded) ||
-      typeof decoded.query !== "string" ||
+      !("queryDigest" in decoded) ||
+      typeof decoded.queryDigest !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(decoded.queryDigest) ||
       !("offset" in decoded) ||
       typeof decoded.offset !== "number" ||
       !Number.isSafeInteger(decoded.offset) ||
@@ -309,7 +441,7 @@ function decodeCursor(value: string): SearchCursor | null {
       version: 1,
       indexGeneration: decoded.indexGeneration,
       mode: decoded.mode,
-      query: decoded.query,
+      queryDigest: decoded.queryDigest,
       offset: decoded.offset,
     };
     return encodeCursor(cursor) === value ? cursor : null;
@@ -354,6 +486,7 @@ export function buildSearchIndexGeneration(
       "The Search Overlay source exceeds the deterministic catalog bound.",
     );
   }
+  validateSourceStringBounds(snapshot);
 
   const bindingsByTarget = new Map<string, SearchCatalogBinding[]>();
 
@@ -384,17 +517,24 @@ export function buildSearchIndexGeneration(
     }
     const normalizedBindings = bindings.map(bindingResult);
     const exactTerms = [
-      target.identity.toLowerCase(),
+      normalizeSearchText(target.identity, searchOverlaySchema),
       ...bindings.flatMap((binding) => [
-        binding.key.toLowerCase(),
+        normalizeSearchText(binding.key, searchOverlaySchema),
         ...(binding.displayLabel === undefined
           ? []
-          : [binding.displayLabel.toLowerCase()]),
+          : [
+              normalizeSearchText(
+                binding.displayLabel,
+                searchOverlaySchema,
+              ),
+            ]),
       ]),
     ].sort(compareText);
     const tokens = [
       ...new Set(
-        [target.kind, target.identity, ...exactTerms].flatMap(tokenize),
+        [target.kind, target.identity, ...exactTerms].flatMap((value) =>
+          tokenize(value, searchOverlaySchema),
+        ),
       ),
     ].sort(compareText);
     if (
@@ -556,10 +696,8 @@ export class SearchOverlay {
       attempt < SEARCH_OVERLAY_HEAD_UPDATE_ATTEMPTS;
       attempt += 1
     ) {
-      const [head, source] = await Promise.all([
-        this.store.readHead(),
-        this.source.readSnapshot(),
-      ]);
+      const head = await this.store.readHead();
+      const source = await this.source.readSnapshot();
       const generation = buildSearchIndexGeneration(source, this.schema);
       await this.store.putGeneration(generation);
       if (
@@ -650,7 +788,7 @@ export class SearchOverlay {
     const queryBytes = new TextEncoder().encode(input.query).byteLength;
     const hasSearchableQuery =
       input.mode === "token"
-        ? tokenize(input.query).length > 0
+        ? tokenize(input.query, this.schema).length > 0
         : input.query.trim().length > 0;
     if (!hasSearchableQuery) {
       const tokenMode = input.mode === "token";
@@ -721,7 +859,11 @@ export class SearchOverlay {
       throw new Error("the Search Overlay head references missing content");
     }
 
-    const query = input.query.toLowerCase();
+    const query = normalizeSearchText(
+      input.query,
+      generation.content.searchOverlaySchema,
+    );
+    const queryDigest = canonicalSearchQueryDigest(query);
     const cursor =
       input.cursor === undefined ? null : decodeCursor(input.cursor);
     if (
@@ -729,7 +871,7 @@ export class SearchOverlay {
       (cursor === null ||
         cursor.indexGeneration !== generation.indexGeneration ||
         cursor.mode !== input.mode ||
-        cursor.query !== query)
+        cursor.queryDigest !== queryDigest)
     ) {
       return {
         kind: "diagnostic",
@@ -740,7 +882,10 @@ export class SearchOverlay {
       };
     }
     const offset = cursor?.offset ?? 0;
-    const queryTokens = tokenize(query);
+    const queryTokens = tokenize(
+      query,
+      generation.content.searchOverlaySchema,
+    );
     const matching = generation.content.documents.filter((document) => {
       if (input.mode === "exact") {
         return document.exactTerms.includes(query);
@@ -772,7 +917,7 @@ export class SearchOverlay {
             version: 1,
             indexGeneration: generation.indexGeneration,
             mode: input.mode,
-            query,
+            queryDigest,
             offset: nextOffset,
           })
         : null;

@@ -9,7 +9,7 @@ import {
 const EMPTY_CORPUS_ROOT =
   "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FIXTURE_INDEX_GENERATION =
-  "sha256:d2cc66daa9b7926549ab3f32061ac942e9cf871a74b566bf094da1f249b665d3";
+  "sha256:2b1a51e29fa4524f352c4eb4d46fd35facad7cdba65f4523836e6d5026e981a4";
 const SUCCESSOR_ID =
   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ADDITION_ID =

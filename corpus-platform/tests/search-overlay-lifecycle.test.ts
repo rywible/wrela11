@@ -13,7 +13,7 @@ import {
 const EMPTY_CORPUS_ROOT =
   "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FIXTURE_INDEX_GENERATION =
-  "sha256:d2cc66daa9b7926549ab3f32061ac942e9cf871a74b566bf094da1f249b665d3";
+  "sha256:2b1a51e29fa4524f352c4eb4d46fd35facad7cdba65f4523836e6d5026e981a4";
 const SUCCESSOR = {
   kind: "derived_object",
   identity:
@@ -83,6 +83,11 @@ test("deleting the active index makes search unavailable without changing exact 
         maxDocuments: 1_000,
         maxCatalogBindings: 32_000,
         maxBindingsPerDocument: 32,
+        maxIdentityBytes: 256,
+        maxCatalogKeyBytes: 512,
+        maxDisplayLabelBytes: 512,
+        maxSourceBytesPerDocument: 16_384,
+        maxSourceBytesPerGeneration: 4_194_304,
         maxTokensPerDocument: 128,
         maxTokenBytes: 64,
         maxQueryBytes: 256,
@@ -239,12 +244,12 @@ test("identical rebuilds publish byte-identical immutable content and restore qu
       first: {
         indexGeneration: FIXTURE_INDEX_GENERATION,
         contentDigest: FIXTURE_INDEX_GENERATION,
-        contentByteLength: 1_961,
+        contentByteLength: 2_108,
       },
       second: {
         indexGeneration: FIXTURE_INDEX_GENERATION,
         contentDigest: FIXTURE_INDEX_GENERATION,
-        contentByteLength: 1_961,
+        contentByteLength: 2_108,
       },
     },
   );
@@ -369,6 +374,64 @@ test("rebuild fails closed when one search document exceeds its binding bound", 
       path: ["catalogBindings"],
       expected: "at most 32 bindings per formal record",
       actual: 33,
+    },
+  );
+});
+
+test("Regression Case: rebuild rejects an oversized source field before normalization", async () => {
+  const oversizedLabel = "x".repeat(2_000_000);
+  const source: SearchOverlaySource = {
+    readSnapshot() {
+      return {
+        corpusRoot: EMPTY_CORPUS_ROOT,
+        catalogRevision: 4,
+        formalRecords: [SUCCESSOR],
+        catalogBindings: [
+          {
+            scope: "public" as const,
+            key: "wrela11/nat/successor",
+            displayLabel: oversizedLabel,
+            target: SUCCESSOR,
+          },
+        ],
+      };
+    },
+    inspectExact() {
+      return SUCCESSOR;
+    },
+    resolveExactName() {
+      return null;
+    },
+  };
+  const overlay = new SearchOverlay(
+    source,
+    new InMemorySearchOverlayStore(),
+    "1",
+  );
+  const operations = await createFixtureCorpusOperations({
+    searchOverlay: overlay,
+  });
+
+  const response = await operations.invoke(request("corpus_rebuild_index"));
+
+  assert.equal(response.outcome.kind, "diagnostic");
+  if (!("diagnostic" in response)) {
+    assert.fail("oversized source field unexpectedly built an index");
+  }
+  assert.deepEqual(
+    {
+      code: response.outcome.code,
+      stage: response.stage,
+      path: response.diagnostic.path,
+      expected: response.diagnostic.expected,
+      actual: response.diagnostic.actual,
+    },
+    {
+      code: "search_source_out_of_bounds",
+      stage: "search_index_build",
+      path: ["catalogBindings", 0, "displayLabel"],
+      expected: "at most 512 UTF-8 bytes",
+      actual: 2_000_000,
     },
   );
 });

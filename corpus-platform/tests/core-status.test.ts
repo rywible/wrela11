@@ -67,9 +67,13 @@ test("core library reports the deterministic corpus status", async () => {
       },
       supportedCapabilities: [
         "corpus_bind_name",
+        "corpus_delete_index",
         "corpus_graph",
+        "corpus_index_status",
         "corpus_inspect",
+        "corpus_rebuild_index",
         "corpus_resolve_name",
+        "corpus_search",
         "corpus_status",
       ],
     },

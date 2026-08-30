@@ -28,12 +28,15 @@ const UNAVAILABLE_OPERATION_DEPENDENCIES: CorpusOperationDependencies =
     }),
   });
 
+export type OperationResources = Readonly<Record<string, unknown>>;
+
 export interface OperationContext {
   readonly state: CorpusState;
   readonly supportedCapabilities: readonly string[];
   readonly requestContext: OperationRequestContext;
   readonly catalog: CorpusOperationDependencies["catalog"];
   readonly officialSnapshot: CorpusOperationDependencies["officialSnapshot"];
+  readonly resources: OperationResources;
 }
 
 export type OperationTransport = "core" | "cli" | "http" | "mcp";
@@ -128,6 +131,7 @@ export function createOperationService(
   state: CorpusState,
   definitions: readonly OperationDefinition<any, any>[],
   dependencies: CorpusOperationDependencies = UNAVAILABLE_OPERATION_DEPENDENCIES,
+  resources: OperationResources = {},
 ): CorpusOperations {
   // The discovered contribution set is heterogeneous. Each contribution keeps
   // its input guard beside the typed executor and is erased only here.
@@ -269,6 +273,7 @@ export function createOperationService(
           requestContext,
           catalog: dependencies.catalog,
           officialSnapshot: dependencies.officialSnapshot,
+          resources,
         });
       } catch {
         return diagnostic(

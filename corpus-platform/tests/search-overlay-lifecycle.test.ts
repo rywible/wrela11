@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  AUTHORING_PROTOCOL_VERSION,
+  InMemorySearchOverlayStore,
+  SearchOverlay,
+  createFixtureCorpusOperations,
+  createFixtureSearchOverlay,
+  type SearchOverlaySource,
+} from "@wrela/corpus-platform";
+
+const EMPTY_CORPUS_ROOT =
+  "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const FIXTURE_INDEX_GENERATION =
+  "sha256:d2cc66daa9b7926549ab3f32061ac942e9cf871a74b566bf094da1f249b665d3";
+const SUCCESSOR = {
+  kind: "derived_object",
+  identity:
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+} as const;
+
+function request(operation: string, input: unknown = {}) {
+  return {
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation,
+    input,
+  };
+}
+
+test("deleting the active index makes search unavailable without changing exact source reads", async () => {
+  const fixture = await createFixtureSearchOverlay();
+  const operations = await createFixtureCorpusOperations({
+    searchOverlay: fixture.overlay,
+  });
+  const beforeFormal = await fixture.source.inspectExact(SUCCESSOR);
+  const beforeName = await fixture.source.resolveExactName(
+    "public",
+    "wrela11/nat/successor",
+  );
+
+  const available = await operations.invoke(request("corpus_index_status"));
+  assert.equal(available.outcome.kind, "success");
+  if (!("result" in available)) {
+    assert.fail("corpus_index_status returned a diagnostic");
+  }
+  const availableResult = available.result as {
+    readonly availability: string;
+    readonly currentSource: unknown;
+    readonly activeIndex: {
+      readonly indexGeneration: string;
+      readonly contentDigest: string;
+      readonly sourceCorpusRoot: string;
+      readonly catalogRevision: number;
+      readonly searchOverlaySchema: string;
+      readonly buildConfiguration: unknown;
+      readonly documentCount: number;
+    } | null;
+  };
+  assert.ok(availableResult.activeIndex);
+  assert.match(
+    availableResult.activeIndex.indexGeneration,
+    /^sha256:[0-9a-f]{64}$/,
+  );
+  assert.equal(
+    availableResult.activeIndex.indexGeneration,
+    FIXTURE_INDEX_GENERATION,
+  );
+  assert.deepEqual(availableResult, {
+    availability: "available",
+    currentSource: {
+      corpusRoot: EMPTY_CORPUS_ROOT,
+      catalogRevision: 3,
+      searchOverlaySchema: "1",
+    },
+    activeIndex: {
+      indexGeneration: availableResult.activeIndex.indexGeneration,
+      contentDigest: availableResult.activeIndex.indexGeneration,
+      sourceCorpusRoot: EMPTY_CORPUS_ROOT,
+      catalogRevision: 3,
+      searchOverlaySchema: "1",
+      buildConfiguration: {
+        maxDocuments: 1_000,
+        maxCatalogBindings: 32_000,
+        maxBindingsPerDocument: 32,
+        maxTokensPerDocument: 128,
+        maxTokenBytes: 64,
+        maxQueryBytes: 256,
+        maxCursorBytes: 1_024,
+        maxPageSize: 50,
+      },
+      documentCount: 3,
+    },
+  });
+
+  const deleted = await operations.invoke(request("corpus_delete_index"));
+  const unavailable = await operations.invoke(request("corpus_index_status"));
+  const search = await operations.invoke(
+    request("corpus_search", {
+      mode: "exact",
+      query: "wrela11/nat/successor",
+      limit: 10,
+    }),
+  );
+  const afterFormal = await fixture.source.inspectExact(SUCCESSOR);
+  const afterName = await fixture.source.resolveExactName(
+    "public",
+    "wrela11/nat/successor",
+  );
+
+  assert.deepEqual(deleted, {
+    authoringProtocolVersion: "1.0",
+    operation: "corpus_delete_index",
+    outcome: { kind: "success", code: "ok" },
+    stage: "complete",
+    observedCorpusRoot: EMPTY_CORPUS_ROOT,
+    result: {
+      deletedIndexGeneration: availableResult.activeIndex.indexGeneration,
+      index: {
+        availability: "unavailable",
+        currentSource: {
+          corpusRoot: EMPTY_CORPUS_ROOT,
+          catalogRevision: 3,
+          searchOverlaySchema: "1",
+        },
+        activeIndex: null,
+      },
+    },
+  });
+  assert.deepEqual(
+    {
+      unavailable:
+        "result" in unavailable ? unavailable.result : unavailable.outcome,
+      search: {
+        outcome: search.outcome,
+        stage: search.stage,
+        observedCorpusRoot: search.observedCorpusRoot,
+      },
+      exactSourceReadsUnchanged: {
+        formal: [beforeFormal, afterFormal],
+        name: [beforeName, afterName],
+      },
+    },
+    {
+      unavailable: {
+        availability: "unavailable",
+        currentSource: {
+          corpusRoot: EMPTY_CORPUS_ROOT,
+          catalogRevision: 3,
+          searchOverlaySchema: "1",
+        },
+        activeIndex: null,
+      },
+      search: {
+        outcome: { kind: "diagnostic", code: "index_unavailable" },
+        stage: "search",
+        observedCorpusRoot: EMPTY_CORPUS_ROOT,
+      },
+      exactSourceReadsUnchanged: {
+        formal: [SUCCESSOR, SUCCESSOR],
+        name: [
+          {
+            scope: "public",
+            key: "wrela11/nat/successor",
+            displayLabel: "Natural number successor",
+            target: SUCCESSOR,
+          },
+          {
+            scope: "public",
+            key: "wrela11/nat/successor",
+            displayLabel: "Natural number successor",
+            target: SUCCESSOR,
+          },
+        ],
+      },
+    },
+  );
+});
+
+test("identical rebuilds publish byte-identical immutable content and restore query order", async () => {
+  const fixture = await createFixtureSearchOverlay();
+  const operations = await createFixtureCorpusOperations({
+    searchOverlay: fixture.overlay,
+  });
+  const query = request("corpus_search", {
+    mode: "token",
+    query: "nat",
+    limit: 10,
+  });
+  const before = await operations.invoke(query);
+  await operations.invoke(request("corpus_delete_index"));
+
+  const firstRebuild = await operations.invoke(
+    request("corpus_rebuild_index"),
+  );
+  assert.equal(firstRebuild.outcome.kind, "success");
+  if (!("result" in firstRebuild)) {
+    assert.fail("first corpus_rebuild_index returned a diagnostic");
+  }
+  const firstResult = firstRebuild.result as {
+    readonly rebuiltIndexGeneration: string;
+    readonly contentDigest: string;
+    readonly contentByteLength: number;
+    readonly index: unknown;
+  };
+  const firstGeneration = await fixture.store.readGeneration(
+    firstResult.rebuiltIndexGeneration,
+  );
+  assert.ok(firstGeneration);
+
+  const secondRebuild = await operations.invoke(
+    request("corpus_rebuild_index"),
+  );
+  assert.equal(secondRebuild.outcome.kind, "success");
+  if (!("result" in secondRebuild)) {
+    assert.fail("second corpus_rebuild_index returned a diagnostic");
+  }
+  const secondResult = secondRebuild.result as typeof firstResult;
+  const secondGeneration = await fixture.store.readGeneration(
+    secondResult.rebuiltIndexGeneration,
+  );
+  assert.ok(secondGeneration);
+  const after = await operations.invoke(query);
+
+  assert.deepEqual(
+    {
+      first: {
+        indexGeneration: firstResult.rebuiltIndexGeneration,
+        contentDigest: firstResult.contentDigest,
+        contentByteLength: firstResult.contentByteLength,
+      },
+      second: {
+        indexGeneration: secondResult.rebuiltIndexGeneration,
+        contentDigest: secondResult.contentDigest,
+        contentByteLength: secondResult.contentByteLength,
+      },
+    },
+    {
+      first: {
+        indexGeneration: FIXTURE_INDEX_GENERATION,
+        contentDigest: FIXTURE_INDEX_GENERATION,
+        contentByteLength: 1_961,
+      },
+      second: {
+        indexGeneration: FIXTURE_INDEX_GENERATION,
+        contentDigest: FIXTURE_INDEX_GENERATION,
+        contentByteLength: 1_961,
+      },
+    },
+  );
+  assert.deepEqual(
+    firstGeneration.contentBytes,
+    secondGeneration.contentBytes,
+  );
+  assert.deepEqual(
+    {
+      queryOrder: {
+        before: "result" in before ? before.result : before.outcome,
+        after: "result" in after ? after.result : after.outcome,
+      },
+      observedRoots: [
+        firstRebuild.observedCorpusRoot,
+        secondRebuild.observedCorpusRoot,
+        after.observedCorpusRoot,
+      ],
+    },
+    {
+      queryOrder: {
+        before: "result" in before ? before.result : before.outcome,
+        after: "result" in before ? before.result : before.outcome,
+      },
+      observedRoots: [EMPTY_CORPUS_ROOT, EMPTY_CORPUS_ROOT, EMPTY_CORPUS_ROOT],
+    },
+  );
+});
+
+test("rebuild fails closed when its deterministic source exceeds the document bound", async () => {
+  const formalRecords = Array.from({ length: 1_001 }, (_, index) => ({
+    kind: "claim" as const,
+    identity: index.toString(16).padStart(64, "0"),
+  }));
+  const source: SearchOverlaySource = {
+    readSnapshot() {
+      return {
+        corpusRoot: EMPTY_CORPUS_ROOT,
+        catalogRevision: 3,
+        formalRecords,
+        catalogBindings: [],
+      };
+    },
+    inspectExact() {
+      return null;
+    },
+    resolveExactName() {
+      return null;
+    },
+  };
+  const overlay = new SearchOverlay(
+    source,
+    new InMemorySearchOverlayStore(),
+    "1",
+  );
+  const operations = await createFixtureCorpusOperations({ searchOverlay: overlay });
+
+  const response = await operations.invoke(request("corpus_rebuild_index"));
+
+  assert.deepEqual(response, {
+    authoringProtocolVersion: "1.0",
+    operation: "corpus_rebuild_index",
+    outcome: { kind: "diagnostic", code: "search_source_out_of_bounds" },
+    stage: "search_index_build",
+    observedCorpusRoot: EMPTY_CORPUS_ROOT,
+    diagnostic: {
+      path: ["formalRecords"],
+      expected: "at most 1000 records",
+      actual: 1001,
+      explanation:
+        "The Search Overlay source exceeds the deterministic document bound.",
+    },
+  });
+});
+
+test("rebuild fails closed when one search document exceeds its binding bound", async () => {
+  const target = SUCCESSOR;
+  const source: SearchOverlaySource = {
+    readSnapshot() {
+      return {
+        corpusRoot: EMPTY_CORPUS_ROOT,
+        catalogRevision: 33,
+        formalRecords: [target],
+        catalogBindings: Array.from({ length: 33 }, (_, index) => ({
+          scope: "project" as const,
+          key: `examples/nat/successor-${index.toString().padStart(2, "0")}`,
+          target,
+        })),
+      };
+    },
+    inspectExact() {
+      return target;
+    },
+    resolveExactName() {
+      return null;
+    },
+  };
+  const overlay = new SearchOverlay(
+    source,
+    new InMemorySearchOverlayStore(),
+    "1",
+  );
+  const operations = await createFixtureCorpusOperations({ searchOverlay: overlay });
+
+  const response = await operations.invoke(request("corpus_rebuild_index"));
+
+  assert.equal(response.outcome.kind, "diagnostic");
+  if (!("diagnostic" in response)) {
+    assert.fail("out-of-bounds rebuild unexpectedly succeeded");
+  }
+  assert.deepEqual(
+    {
+      code: response.outcome.code,
+      stage: response.stage,
+      path: response.diagnostic.path,
+      expected: response.diagnostic.expected,
+      actual: response.diagnostic.actual,
+    },
+    {
+      code: "search_source_out_of_bounds",
+      stage: "search_index_build",
+      path: ["catalogBindings"],
+      expected: "at most 32 bindings per formal record",
+      actual: 33,
+    },
+  );
+});

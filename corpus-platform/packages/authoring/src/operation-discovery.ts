@@ -5,6 +5,7 @@ import {
   createOperationService,
   type CorpusOperations,
   type OperationDefinition,
+  type OperationResources,
 } from "./operation.ts";
 import type { CorpusState } from "./state.ts";
 import type { CorpusOperationDependencies } from "./catalog.ts";
@@ -75,10 +76,12 @@ export async function createDiscoveredOperationService(
   state: CorpusState,
   directories: readonly URL[],
   dependencies?: CorpusOperationDependencies,
+  resources: OperationResources = {},
 ): Promise<CorpusOperations> {
   return createOperationService(
     state,
     await discoverOperationDefinitions(directories),
     dependencies,
+    resources,
   );
 }

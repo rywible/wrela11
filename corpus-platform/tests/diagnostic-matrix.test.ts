@@ -184,7 +184,7 @@ test("every public diagnostic has identical stable meanings across all four surf
         diagnostic: {
           path: ["operation"],
           expected:
-            "corpus_bind_name,corpus_graph,corpus_inspect,corpus_resolve_name,corpus_status,fixture_outcome",
+            "corpus_bind_name,corpus_delete_index,corpus_graph,corpus_index_status,corpus_inspect,corpus_rebuild_index,corpus_resolve_name,corpus_search,corpus_status,fixture_outcome",
           actual: "missing_operation",
         },
       },

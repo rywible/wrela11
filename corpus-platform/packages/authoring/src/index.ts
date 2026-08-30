@@ -17,6 +17,7 @@ export {
   type OperationDefinition,
   type OperationExecution,
   type OperationRequestContext,
+  type OperationResources,
   type OperationSuccess,
   type OperationTransport,
 } from "./operation.ts";
@@ -105,7 +106,40 @@ export {
   type SolveDemandProjection,
   type TargetProfileProjection,
 } from "./corpus-record.ts";
+export {
+  buildSearchIndexGeneration,
+  InMemorySearchOverlayStore,
+  SearchOverlay,
+  SearchHeadConflictError,
+  SearchOverlayBuildError,
+  type CorpusSearchExecution,
+  type CorpusSearchInput,
+  type CorpusSearchResult,
+  type CorpusDeleteIndexExecution,
+  type CorpusDeleteIndexResult,
+  type CorpusIndexStatusResult,
+  type CorpusRebuildIndexResult,
+  type SearchCatalogBinding,
+  type SearchFormalRecord,
+  type SearchHeadSnapshot,
+  type SearchIndexContent,
+  type SearchIndexDocument,
+  type SearchIndexGeneration,
+  type SearchOverlaySource,
+  type SearchOverlaySourceSnapshot,
+  type SearchOverlayStore,
+  type SearchOverlayBuildConfiguration,
+  type SearchResult,
+  type SearchTarget,
+  type SearchTargetKind,
+  SEARCH_OVERLAY_BUILD_CONFIGURATION,
+  SEARCH_OVERLAY_HEAD_UPDATE_ATTEMPTS,
+} from "./search-overlay.ts";
 export { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
+export {
+  createFixtureSearchOverlay,
+  createFixtureSearchOverlaySource,
+} from "./fixtures/search-overlay-v1.ts";
 export type {
   CorpusGraphBounds,
   CorpusGraphDirection,
@@ -133,16 +167,21 @@ export type {
 } from "./operations/corpus-status.operation.ts";
 
 import { createDiscoveredOperationService } from "./operation-discovery.ts";
+import { createFixtureSearchOverlay } from "./fixtures/search-overlay-v1.ts";
 import { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
 import { createFixtureCorpusOperationDependencies } from "./fixtures/catalog-v1.ts";
+import type { SearchOverlay } from "./search-overlay.ts";
 
 export interface FixtureCorpusOperationOptions {
   readonly additionalOperationDirectories?: readonly URL[];
+  readonly searchOverlay?: SearchOverlay;
 }
 
 export async function createFixtureCorpusOperations(
   options: FixtureCorpusOperationOptions = {},
 ) {
+  const overlay =
+    options.searchOverlay ?? (await createFixtureSearchOverlay()).overlay;
   return createDiscoveredOperationService(
     FIXTURE_CORPUS_STATE,
     [
@@ -150,5 +189,8 @@ export async function createFixtureCorpusOperations(
       ...(options.additionalOperationDirectories ?? []),
     ],
     createFixtureCorpusOperationDependencies(),
+    {
+      searchOverlay: overlay,
+    },
   );
 }

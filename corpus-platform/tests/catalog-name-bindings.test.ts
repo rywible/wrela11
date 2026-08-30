@@ -7,11 +7,14 @@ import {
 } from "@wrela/corpus-platform";
 
 const EMPTY_SET_CLAIM_ID =
-  "bac4fc5e027099568f1c51d8893921bb3566682836bdf96a1a041e4f0695ec2b";
+  "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f";
 const EMPTY_SET_PROOF_ID =
-  "96f6849111ff7dc7aa0a0592dc6d94d279b4d5ff5e7840d85567df8bd307a828";
+  "e2e7dcf686062e3c9ad3ff0a6b918f9d92b0b6663fd263f1bb5cf7889f4b3b2c";
 const EMPTY_DERIVED_OBJECT_ID =
   "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032";
+const CERTIFICATION_MANIFEST_ID =
+  "8535046bcfa877a6eab4a37f7eae42801eb4e4ead37ead4967d88d873cc18098";
+const ABSENT_FORMAL_OBJECT_ID = "0".repeat(64);
 
 function request(operation: string, input: unknown) {
   return {
@@ -89,7 +92,7 @@ test("binding rejects a key that is not a stable lowercase ASCII path", async ()
   const response = await operations.invoke(
     request("corpus_bind_name", {
       expectedCorpusRoot:
-        "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
       expectedRevision: null,
       scope: { kind: "public" },
       key: "Wrela11/set/empty",
@@ -112,7 +115,7 @@ test("binding rejects a value that is not an exact lowercase formal identity", a
   const response = await operations.invoke(
     request("corpus_bind_name", {
       expectedCorpusRoot:
-        "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
       expectedRevision: null,
       scope: { kind: "public" },
       key: "wrela11/set/empty",
@@ -135,7 +138,7 @@ test("binding rejects a display label that is not well-formed Unicode", async ()
   const response = await operations.invoke(
     request("corpus_bind_name", {
       expectedCorpusRoot:
-        "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
       expectedRevision: null,
       scope: { kind: "public" },
       key: "wrela11/set/empty",
@@ -157,7 +160,7 @@ test("binding rejects a display label that is not well-formed Unicode", async ()
 test("exact resolution does not use prefixes or fall back across catalog scopes", async () => {
   const operations = await createFixtureCorpusOperations();
   const expectedCorpusRoot =
-    "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
   const projectScope = { kind: "project", project: "wrela11" } as const;
   const projectBinding = await operations.invoke(
     request("corpus_bind_name", {
@@ -241,7 +244,7 @@ test("binding verifies the declared target kind in the selected official snapsho
   const wrongKind = await operations.invoke(
     request("corpus_bind_name", {
       expectedCorpusRoot:
-        "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
       expectedRevision: null,
       scope: { kind: "public" },
       key: "wrela11/set/empty",
@@ -288,10 +291,43 @@ test("binding verifies the declared target kind in the selected official snapsho
   );
 });
 
+test("Regression Case: catalog membership comes from exact native snapshot records", async () => {
+  const operations = await createFixtureCorpusOperations();
+  const status = await operations.invoke(request("corpus_status", {}));
+  const bind = (key: string, targetIdentity: string) =>
+    operations.invoke(
+      request("corpus_bind_name", {
+        expectedCorpusRoot: status.observedCorpusRoot,
+        expectedRevision: null,
+        scope: { kind: "public" },
+        key,
+        targetKind: "formal_object",
+        targetIdentity,
+      }),
+    );
+
+  const knownFormalObject = await bind(
+    "wrela11/set/derived-empty",
+    EMPTY_DERIVED_OBJECT_ID,
+  );
+  const [absent, nonNativeManifest] = await Promise.all([
+    bind("wrela11/set/absent", ABSENT_FORMAL_OBJECT_ID),
+    bind("wrela11/publication/certification", CERTIFICATION_MANIFEST_ID),
+  ]);
+
+  assert.deepEqual(knownFormalObject.outcome, { kind: "success", code: "ok" });
+  for (const response of [absent, nonNativeManifest]) {
+    assert.deepEqual(response.outcome, {
+      kind: "diagnostic",
+      code: "catalog_target_not_found",
+    });
+  }
+});
+
 test("identical binding retries are idempotent and changed content retains immutable history", async () => {
   const operations = await createFixtureCorpusOperations();
   const expectedCorpusRoot =
-    "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
   const scope = { kind: "public" } as const;
   const firstRequest = request("corpus_bind_name", {
     expectedCorpusRoot,
@@ -419,7 +455,7 @@ test("identical binding retries are idempotent and changed content retains immut
 test("concurrent writes from one binding base produce one revision and one catalog conflict", async () => {
   const operations = await createFixtureCorpusOperations();
   const expectedCorpusRoot =
-    "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
   const scope = { kind: "project", project: "wrela11" } as const;
   const key = "wrela11/set/empty";
   const before = await operations.invoke(request("corpus_status", {}));

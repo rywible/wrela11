@@ -12,11 +12,11 @@ import { createCorpusHttpServer } from "@wrela/corpus-platform/http";
 import { createLiteralMcpTools } from "@wrela/corpus-platform/mcp";
 
 const CORPUS_ROOT =
-  "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
 const CLAIM_ID =
-  "bac4fc5e027099568f1c51d8893921bb3566682836bdf96a1a041e4f0695ec2b";
+  "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f";
 const PROOF_ID =
-  "96f6849111ff7dc7aa0a0592dc6d94d279b4d5ff5e7840d85567df8bd307a828";
+  "e2e7dcf686062e3c9ad3ff0a6b918f9d92b0b6663fd263f1bb5cf7889f4b3b2c";
 const FORMAL_OBJECT_ID =
   "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032";
 

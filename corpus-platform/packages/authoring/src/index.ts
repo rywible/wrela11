@@ -1,5 +1,7 @@
 export {
   AUTHORING_PROTOCOL_VERSION,
+  CORE_DIAGNOSTIC_CODES,
+  type CoreDiagnosticCode,
   type DiagnosticEnvelope,
   type OperationEnvelope,
   type OperationRequest,
@@ -7,10 +9,16 @@ export {
 } from "../../protocol/src/index.ts";
 export {
   createOperationService,
+  type AuthenticatedRequestContext,
   type CorpusOperations,
   type OperationContext,
   type OperationDescriptor,
+  type OperationDomainDiagnostic,
   type OperationDefinition,
+  type OperationExecution,
+  type OperationRequestContext,
+  type OperationSuccess,
+  type OperationTransport,
 } from "./operation.ts";
 export {
   createDiscoveredOperationService,

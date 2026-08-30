@@ -31,7 +31,10 @@ export const operation: OperationDefinition<FixtureEchoInput> = {
   accepts,
   execute(input) {
     return {
-      echoed: input.value,
+      kind: "success",
+      result: {
+        echoed: input.value,
+      },
     };
   },
 };

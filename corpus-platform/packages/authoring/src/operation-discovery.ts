@@ -1,4 +1,5 @@
 import { readdir } from "node:fs/promises";
+import { isJsonRecord } from "../../protocol/src/index.ts";
 
 import {
   createOperationService,
@@ -7,18 +8,14 @@ import {
 } from "./operation.ts";
 import type { CorpusState } from "./state.ts";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isOperationDefinition(
   value: unknown,
 ): value is OperationDefinition<any, any> {
   return (
-    isRecord(value) &&
+    isJsonRecord(value) &&
     typeof value.name === "string" &&
     typeof value.description === "string" &&
-    isRecord(value.inputSchema) &&
+    isJsonRecord(value.inputSchema) &&
     typeof value.accepts === "function" &&
     typeof value.execute === "function"
   );
@@ -60,7 +57,7 @@ export async function discoverOperationDefinitions(
       }
 
       const loaded: unknown = await import(new URL(entry.name, directory).href);
-      const contribution = isRecord(loaded) ? loaded.operation : undefined;
+      const contribution = isJsonRecord(loaded) ? loaded.operation : undefined;
       if (!isOperationDefinition(contribution)) {
         throw new Error(
           `operation module ${entry.name} does not export a valid operation contribution`,

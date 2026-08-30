@@ -1,4 +1,5 @@
 import type { CorpusState } from "../state.ts";
+import { AUTHORING_PROTOCOL_VERSION } from "../../../protocol/src/index.ts";
 
 export const FIXTURE_CORPUS_STATE = {
   compatibility: {
@@ -6,7 +7,7 @@ export const FIXTURE_CORPUS_STATE = {
       id: "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
     },
     authoringProtocol: {
-      version: "1.0",
+      version: AUTHORING_PROTOCOL_VERSION,
     },
     semanticRootManifest: {
       version: "1",

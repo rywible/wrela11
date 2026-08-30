@@ -1,8 +1,10 @@
 import {
   AUTHORING_PROTOCOL_VERSION,
+  isJsonRecord,
+  type CoreDiagnosticCode,
   type DiagnosticEnvelope,
-  type DiagnosticOutcome,
   type OperationEnvelope,
+  type OperationDiagnostic,
   type SuccessEnvelope,
 } from "../../protocol/src/index.ts";
 
@@ -11,6 +13,18 @@ import type { CorpusState } from "./state.ts";
 export interface OperationContext {
   readonly state: CorpusState;
   readonly supportedCapabilities: readonly string[];
+  readonly requestContext: OperationRequestContext;
+}
+
+export type OperationTransport = "core" | "cli" | "http" | "mcp";
+
+export interface AuthenticatedRequestContext {
+  readonly subject: string;
+}
+
+export interface OperationRequestContext {
+  readonly transport: OperationTransport;
+  readonly authenticated: AuthenticatedRequestContext | null;
 }
 
 export interface OperationDescriptor {
@@ -27,26 +41,52 @@ export interface OperationDefinition<Input = unknown, Result = unknown> {
   readonly execute: (
     input: Input,
     context: OperationContext,
-  ) => Result | Promise<Result>;
+  ) => OperationExecution<Result> | Promise<OperationExecution<Result>>;
 }
+
+export interface OperationSuccess<Result> {
+  readonly kind: "success";
+  readonly result: Result;
+}
+
+export interface OperationDomainDiagnostic {
+  readonly kind: "diagnostic";
+  readonly code: string;
+  readonly stage: string;
+  readonly diagnostic: OperationDiagnostic;
+}
+
+export type OperationExecution<Result> =
+  | OperationSuccess<Result>
+  | OperationDomainDiagnostic;
 
 export interface CorpusOperations {
   readonly list: () => readonly OperationDescriptor[];
-  readonly invoke: (request: unknown) => Promise<OperationEnvelope>;
+  readonly invoke: (
+    request: unknown,
+    requestContext?: OperationRequestContext,
+  ) => Promise<OperationEnvelope>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const DEFAULT_CORE_REQUEST_CONTEXT: OperationRequestContext = Object.freeze({
+  transport: "core",
+  authenticated: null,
+});
 
 function diagnostic(
   state: CorpusState,
   operation: string | null,
-  code: DiagnosticOutcome["code"],
+  code: CoreDiagnosticCode,
+  stage: string,
   path: readonly (string | number)[],
   explanation: string,
   details: { readonly expected?: string; readonly actual?: unknown } = {},
 ): DiagnosticEnvelope {
+  const normalizedDetails =
+    "actual" in details && details.actual === undefined
+      ? { ...details, actual: null }
+      : details;
+
   return {
     authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
     operation,
@@ -54,11 +94,11 @@ function diagnostic(
       kind: "diagnostic",
       code,
     },
-    stage: "request_validation",
+    stage,
     observedCorpusRoot: state.officialCorpus.root,
     diagnostic: {
       path,
-      ...details,
+      ...normalizedDetails,
       explanation,
     },
   };
@@ -98,12 +138,16 @@ export function createOperationService(
     list() {
       return descriptors;
     },
-    async invoke(request: unknown): Promise<OperationEnvelope> {
-      if (!isRecord(request)) {
+    async invoke(
+      request: unknown,
+      requestContext = DEFAULT_CORE_REQUEST_CONTEXT,
+    ): Promise<OperationEnvelope> {
+      if (!isJsonRecord(request)) {
         return diagnostic(
           state,
           null,
           "invalid_request",
+          "request_validation",
           [],
           "The operation request must be a JSON object.",
           { expected: "object", actual: request },
@@ -118,6 +162,7 @@ export function createOperationService(
           state,
           operation,
           "unsupported_authoring_protocol",
+          "request_validation",
           ["authoringProtocolVersion"],
           "The request targets an unsupported Authoring Protocol version.",
           {
@@ -132,6 +177,7 @@ export function createOperationService(
           state,
           null,
           "invalid_request",
+          "request_validation",
           ["operation"],
           "The operation name must be a string.",
           { expected: "string", actual: request.operation },
@@ -144,6 +190,7 @@ export function createOperationService(
           state,
           operation,
           "operation_not_supported",
+          "request_validation",
           ["operation"],
           "The requested operation is not supported.",
           {
@@ -158,16 +205,46 @@ export function createOperationService(
           state,
           operation,
           "invalid_operation_input",
+          "request_validation",
           ["input"],
           "The operation input does not match its public contract.",
           { expected: `${operation} input`, actual: request.input },
         );
       }
 
-      const result = await definition.execute(request.input, {
-        state,
-        supportedCapabilities,
-      });
+      let execution: OperationExecution<unknown>;
+
+      try {
+        execution = await definition.execute(request.input, {
+          state,
+          supportedCapabilities,
+          requestContext,
+        });
+      } catch {
+        return diagnostic(
+          state,
+          operation,
+          "operation_failed",
+          "operation_execution",
+          [],
+          "The operation could not be completed.",
+        );
+      }
+
+      if (execution.kind === "diagnostic") {
+        return {
+          authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+          operation,
+          outcome: {
+            kind: "diagnostic",
+            code: execution.code,
+          },
+          stage: execution.stage,
+          observedCorpusRoot: state.officialCorpus.root,
+          diagnostic: execution.diagnostic,
+        };
+      }
+
       const envelope: SuccessEnvelope = {
         authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
         operation,
@@ -177,7 +254,7 @@ export function createOperationService(
         },
         stage: "complete",
         observedCorpusRoot: state.officialCorpus.root,
-        result,
+        result: execution.result,
       };
 
       return envelope;

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createFixtureCorpusOperations } from "@wrela/corpus-platform";
+import { runJsonCli } from "./adapter.ts";
 
 async function readStandardInput(): Promise<string> {
   process.stdin.setEncoding("utf8");
@@ -14,17 +15,8 @@ async function readStandardInput(): Promise<string> {
 }
 
 const operations = await createFixtureCorpusOperations();
-let request: unknown;
+const result = await runJsonCli(operations, await readStandardInput());
 
-try {
-  request = JSON.parse(await readStandardInput());
-} catch {
-  request = null;
-}
-
-const response = await operations.invoke(request);
-
-process.stdout.write(`${JSON.stringify(response)}\n`);
-if (response.outcome.kind === "diagnostic") {
-  process.exitCode = 1;
-}
+process.stdout.write(result.stdout);
+process.stderr.write(result.stderr);
+process.exitCode = result.exitCode;

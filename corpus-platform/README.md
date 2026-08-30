@@ -24,6 +24,8 @@ Every response is one `OperationEnvelope` with:
 - `result` when `outcome.kind` is `success`; or
 - a stable diagnostic code, structured path, expected/actual values when available, and non-normative explanation when `outcome.kind` is `diagnostic`.
 
+The common request diagnostics are `invalid_request`, `unsupported_authoring_protocol`, `operation_not_supported`, and `invalid_operation_input`. An unexpected contributed-operation failure becomes the non-leaking `operation_failed` diagnostic at `operation_execution`; it never rejects the public invocation promise with the thrown error. A contributed operation may also return its own stable domain diagnostic and stage through the same envelope.
+
 `corpus_status` reports the Checker Contract, Authoring Protocol, Semantic Root Manifest, and Search Overlay compatibility strata; the active fixture kernel release and Required Checker artifact identities; the Foundation Root; pinned Semantic Root; official Corpus Root and head generation; and the sorted supported-operation capabilities.
 
 Core library use:
@@ -49,11 +51,15 @@ printf '%s\n' '{"authoringProtocolVersion":"1.0","operation":"corpus_status","in
   | node apps/cli/src/main.ts
 ```
 
-`createCorpusHttpServer` from `@wrela/corpus-platform/http` exposes generic `POST /operations/<operation>` routes. The JSON body carries `authoringProtocolVersion` and `input`; the route supplies the operation name. `createLiteralMcpTools` from `@wrela/corpus-platform/mcp` returns literal tool descriptors with JSON input schemas and the same envelope in `structuredContent`.
+`runJsonCli` from `@wrela/corpus-platform/cli` is the injectable form used by the executable and by other composition roots.
+
+`createCorpusHttpServer` from `@wrela/corpus-platform/http` exposes generic `POST /operations/<operation>` routes. The JSON body carries `authoringProtocolVersion` and `input`; the route supplies the operation name. Malformed routes and asynchronous handler failures are contained in a JSON envelope. `createLiteralMcpTools` from `@wrela/corpus-platform/mcp` returns literal tool descriptors with JSON input schemas and the same envelope in `structuredContent`; `invokeLiteralMcpTool` is its generic dispatch seam. The MCP version schema accepts any string so unsupported versions reach the shared core diagnostic.
+
+Core invocation also receives an `OperationRequestContext` through a separate argument that request JSON cannot spoof. Its minimal `authenticated` value contains only a subject, plus the source transport. CLI accepts that context directly; HTTP and MCP accept `resolveRequestContext` callbacks. These are authentication handoff seams only: this slice parses no bearer token, makes no authorization decision, and implements no #33 authentication policy.
 
 ## Operation extensions
 
-Operation contributions are discovered deterministically from files named `*.operation.ts`, `*.operation.js`, or `*.operation.mjs`. Each module exports one `operation` containing its name, description, JSON input schema, input guard, and core executor. The built-in discovery directory is `packages/authoring/src/operations/`; tests or another composition root may pass additional directories to `createFixtureCorpusOperations`.
+Operation contributions are discovered deterministically from files named `*.operation.ts`, `*.operation.js`, or `*.operation.mjs`. Each module exports one `operation` containing its name, description, JSON input schema, input guard, and core executor. The executor returns an explicit `OperationExecution`: either `{ kind: "success", result }` or `{ kind: "diagnostic", code, stage, diagnostic }`. The built-in discovery directory is `packages/authoring/src/operations/`; tests or another composition root may pass additional directories to `createFixtureCorpusOperations`.
 
 Adding a contribution does not modify a shared switch or hand-maintained operation registry. The generic service, HTTP routing, capability reporting, and MCP tool projection consume the discovered descriptors automatically. Duplicate operation names fail service construction.
 

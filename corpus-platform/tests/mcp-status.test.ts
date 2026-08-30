@@ -36,7 +36,6 @@ test("literal MCP corpus_status tool returns the core envelope as structured con
         properties: {
           authoringProtocolVersion: {
             type: "string",
-            const: "1.0",
           },
           input: {
             type: "object",
@@ -47,6 +46,51 @@ test("literal MCP corpus_status tool returns the core envelope as structured con
         additionalProperties: false,
       },
       structuredContent: expected,
+    },
+  );
+});
+
+test("literal MCP schema lets unsupported string versions reach the shared diagnostic", async () => {
+  const operations = await createFixtureCorpusOperations();
+  const tool = createLiteralMcpTools(operations).find(
+    ({ name }) => name === "corpus_status",
+  );
+  assert.ok(tool);
+
+  const schema = tool.inputSchema as {
+    readonly properties: {
+      readonly authoringProtocolVersion: {
+        readonly type?: unknown;
+        readonly const?: unknown;
+      };
+    };
+  };
+  const versionSchema = schema.properties.authoringProtocolVersion;
+  const schemaAcceptsUnsupportedVersion =
+    versionSchema.type === "string" &&
+    (!("const" in versionSchema) || versionSchema.const === "2.0");
+  const response = await tool.invoke({
+    authoringProtocolVersion: "2.0",
+    input: {},
+  });
+
+  assert.deepEqual(
+    {
+      versionSchema,
+      schemaAcceptsUnsupportedVersion,
+      outcome: response.structuredContent.outcome,
+      stage: response.structuredContent.stage,
+    },
+    {
+      versionSchema: {
+        type: "string",
+      },
+      schemaAcceptsUnsupportedVersion: true,
+      outcome: {
+        kind: "diagnostic",
+        code: "unsupported_authoring_protocol",
+      },
+      stage: "request_validation",
     },
   );
 });

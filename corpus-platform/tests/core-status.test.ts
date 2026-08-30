@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   AUTHORING_PROTOCOL_VERSION,
+  FIXTURE_CORPUS_STATE,
   createFixtureCorpusOperations,
 } from "@wrela/corpus-platform";
 
@@ -67,4 +68,11 @@ test("core library reports the deterministic corpus status", async () => {
       supportedCapabilities: ["corpus_status"],
     },
   });
+});
+
+test("fixture status uses the exported Authoring Protocol version", () => {
+  assert.equal(
+    FIXTURE_CORPUS_STATE.compatibility.authoringProtocol.version,
+    AUTHORING_PROTOCOL_VERSION,
+  );
 });

@@ -1,8 +1,21 @@
 import {
-  AUTHORING_PROTOCOL_VERSION,
   type CorpusOperations,
   type OperationEnvelope,
+  type OperationRequestContext,
 } from "@wrela/corpus-platform";
+import { isJsonRecord } from "@wrela/corpus-platform/protocol";
+
+export interface LiteralMcpAdapterOptions {
+  readonly resolveRequestContext?: (
+    toolName: string,
+    input: unknown,
+  ) => OperationRequestContext | Promise<OperationRequestContext>;
+}
+
+const DEFAULT_MCP_REQUEST_CONTEXT: OperationRequestContext = Object.freeze({
+  transport: "mcp",
+  authenticated: null,
+});
 
 export interface LiteralMcpToolResult {
   readonly structuredContent: OperationEnvelope;
@@ -21,12 +34,38 @@ export interface LiteralMcpTool {
   readonly invoke: (input: unknown) => Promise<LiteralMcpToolResult>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export async function invokeLiteralMcpTool(
+  operations: CorpusOperations,
+  toolName: string,
+  input: unknown,
+  options: LiteralMcpAdapterOptions = {},
+): Promise<LiteralMcpToolResult> {
+  const request = isJsonRecord(input)
+    ? {
+        authoringProtocolVersion: input.authoringProtocolVersion,
+        operation: toolName,
+        input: input.input,
+      }
+    : input;
+  const requestContext =
+    (await options.resolveRequestContext?.(toolName, input)) ??
+    DEFAULT_MCP_REQUEST_CONTEXT;
+  const envelope = await operations.invoke(request, requestContext);
+
+  return {
+    structuredContent: envelope,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(envelope),
+      },
+    ],
+  };
 }
 
 export function createLiteralMcpTools(
   operations: CorpusOperations,
+  options: LiteralMcpAdapterOptions = {},
 ): readonly LiteralMcpTool[] {
   return operations.list().map((descriptor) => ({
     name: descriptor.name,
@@ -36,7 +75,6 @@ export function createLiteralMcpTools(
       properties: {
         authoringProtocolVersion: {
           type: "string",
-          const: AUTHORING_PROTOCOL_VERSION,
         },
         input: descriptor.inputSchema,
       },
@@ -44,24 +82,7 @@ export function createLiteralMcpTools(
       additionalProperties: false,
     },
     async invoke(input: unknown): Promise<LiteralMcpToolResult> {
-      const request = isRecord(input)
-        ? {
-            authoringProtocolVersion: input.authoringProtocolVersion,
-            operation: descriptor.name,
-            input: input.input,
-          }
-        : input;
-      const envelope = await operations.invoke(request);
-
-      return {
-        structuredContent: envelope,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(envelope),
-          },
-        ],
-      };
+      return invokeLiteralMcpTool(operations, descriptor.name, input, options);
     },
   }));
 }

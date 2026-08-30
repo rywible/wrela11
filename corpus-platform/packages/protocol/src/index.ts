@@ -1,6 +1,17 @@
 export const AUTHORING_PROTOCOL_VERSION = "1.0" as const;
 
+export const CORE_DIAGNOSTIC_CODES = [
+  "invalid_request",
+  "unsupported_authoring_protocol",
+  "operation_not_supported",
+  "invalid_operation_input",
+  "operation_failed",
+] as const;
+
+export { isJsonRecord } from "./json.ts";
+
 export type AuthoringProtocolVersion = typeof AUTHORING_PROTOCOL_VERSION;
+export type CoreDiagnosticCode = (typeof CORE_DIAGNOSTIC_CODES)[number];
 
 export interface OperationRequest {
   readonly authoringProtocolVersion: string;
@@ -15,11 +26,7 @@ export interface SuccessOutcome {
 
 export interface DiagnosticOutcome {
   readonly kind: "diagnostic";
-  readonly code:
-    | "invalid_request"
-    | "unsupported_authoring_protocol"
-    | "operation_not_supported"
-    | "invalid_operation_input";
+  readonly code: string;
 }
 
 export interface OperationDiagnostic {
@@ -42,7 +49,7 @@ export interface DiagnosticEnvelope {
   readonly authoringProtocolVersion: AuthoringProtocolVersion;
   readonly operation: string | null;
   readonly outcome: DiagnosticOutcome;
-  readonly stage: "request_validation";
+  readonly stage: string;
   readonly observedCorpusRoot: string;
   readonly diagnostic: OperationDiagnostic;
 }

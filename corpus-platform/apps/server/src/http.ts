@@ -1,10 +1,21 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import type { CorpusOperations } from "@wrela/corpus-platform";
+import type {
+  CorpusOperations,
+  OperationRequestContext,
+} from "@wrela/corpus-platform";
+import { isJsonRecord } from "@wrela/corpus-platform/protocol";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export interface CorpusHttpServerOptions {
+  readonly resolveRequestContext?: (
+    request: IncomingMessage,
+  ) => OperationRequestContext | Promise<OperationRequestContext>;
 }
+
+const DEFAULT_HTTP_REQUEST_CONTEXT: OperationRequestContext = Object.freeze({
+  transport: "http",
+  authenticated: null,
+});
 
 async function readBody(request: IncomingMessage): Promise<string> {
   request.setEncoding("utf8");
@@ -24,13 +35,38 @@ function operationFrom(request: IncomingMessage): string | null {
 
   const pathname = new URL(request.url, "http://corpus.local").pathname;
   const match = /^\/operations\/([^/]+)$/.exec(pathname);
-  return match?.[1] === undefined ? null : decodeURIComponent(match[1]);
+  if (match?.[1] === undefined) {
+    return null;
+  }
+
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+function writeEnvelope(
+  response: ServerResponse,
+  envelope: Awaited<ReturnType<CorpusOperations["invoke"]>>,
+): void {
+  response.statusCode =
+    envelope.outcome.kind === "success"
+      ? 200
+      : envelope.outcome.code === "operation_failed"
+        ? 500
+        : envelope.outcome.code === "operation_not_supported"
+          ? 404
+          : 400;
+  response.setHeader("content-type", "application/json; charset=utf-8");
+  response.end(`${JSON.stringify(envelope)}\n`);
 }
 
 async function handle(
   operations: CorpusOperations,
   request: IncomingMessage,
   response: ServerResponse,
+  options: CorpusHttpServerOptions,
 ): Promise<void> {
   let decoded: unknown;
 
@@ -41,23 +77,43 @@ async function handle(
   }
 
   const operation = operationFrom(request);
-  const operationRequest = isRecord(decoded)
+  const operationRequest = isJsonRecord(decoded)
     ? { ...decoded, operation }
     : decoded;
-  const envelope = await operations.invoke(operationRequest);
+  const requestContext =
+    (await options.resolveRequestContext?.(request)) ??
+    DEFAULT_HTTP_REQUEST_CONTEXT;
+  const envelope = await operations.invoke(operationRequest, requestContext);
 
-  response.statusCode =
-    envelope.outcome.kind === "success"
-      ? 200
-      : envelope.outcome.code === "operation_not_supported"
-        ? 404
-        : 400;
-  response.setHeader("content-type", "application/json; charset=utf-8");
-  response.end(`${JSON.stringify(envelope)}\n`);
+  writeEnvelope(response, envelope);
 }
 
-export function createCorpusHttpServer(operations: CorpusOperations) {
+async function handleSafely(
+  operations: CorpusOperations,
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: CorpusHttpServerOptions,
+): Promise<void> {
+  try {
+    await handle(operations, request, response, options);
+  } catch {
+    try {
+      if (!response.headersSent) {
+        writeEnvelope(response, await operations.invoke(null));
+      } else if (!response.writableEnded) {
+        response.end();
+      }
+    } catch {
+      response.destroy();
+    }
+  }
+}
+
+export function createCorpusHttpServer(
+  operations: CorpusOperations,
+  options: CorpusHttpServerOptions = {},
+) {
   return createServer((request, response) => {
-    void handle(operations, request, response);
+    void handleSafely(operations, request, response, options);
   });
 }

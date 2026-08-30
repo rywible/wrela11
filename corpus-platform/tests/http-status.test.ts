@@ -50,3 +50,76 @@ test("HTTP endpoint returns the core corpus_status envelope", async (context) =>
     },
   );
 });
+
+test("HTTP malformed operation route returns a diagnostic instead of escaping the handler", async (context) => {
+  const operations = await createFixtureCorpusOperations();
+  const server = createCorpusHttpServer(operations);
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(() => server.close());
+  const address = server.address() as AddressInfo;
+
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/operations/%`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+        input: {},
+      }),
+      signal: AbortSignal.timeout(1_000),
+    },
+  );
+  const envelope = (await response.json()) as {
+    readonly authoringProtocolVersion: string;
+    readonly operation: string | null;
+    readonly outcome: { readonly kind: string; readonly code: string };
+    readonly stage: string;
+    readonly observedCorpusRoot: string;
+    readonly diagnostic: {
+      readonly path: readonly (string | number)[];
+      readonly expected?: string;
+      readonly actual?: unknown;
+    };
+  };
+
+  assert.deepEqual(
+    {
+      status: response.status,
+      envelope: {
+        authoringProtocolVersion: envelope.authoringProtocolVersion,
+        operation: envelope.operation,
+        outcome: envelope.outcome,
+        stage: envelope.stage,
+        observedCorpusRoot: envelope.observedCorpusRoot,
+        diagnostic: {
+          path: envelope.diagnostic.path,
+          expected: envelope.diagnostic.expected,
+          actual: envelope.diagnostic.actual,
+        },
+      },
+    },
+    {
+      status: 400,
+      envelope: {
+        authoringProtocolVersion: "1.0",
+        operation: null,
+        outcome: {
+          kind: "diagnostic",
+          code: "invalid_request",
+        },
+        stage: "request_validation",
+        observedCorpusRoot:
+          "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        diagnostic: {
+          path: ["operation"],
+          expected: "string",
+          actual: null,
+        },
+      },
+    },
+  );
+});

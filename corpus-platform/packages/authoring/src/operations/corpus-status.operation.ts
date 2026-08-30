@@ -41,12 +41,15 @@ export const operation: OperationDefinition<
   accepts: isEmptyObject,
   execute(_input, context) {
     return {
-      compatibility: context.state.compatibility,
-      kernelRelease: context.state.kernelRelease,
-      foundationRoot: context.state.foundationRoot,
-      pinnedSemanticRoot: context.state.pinnedSemanticRoot,
-      officialCorpus: context.state.officialCorpus,
-      supportedCapabilities: context.supportedCapabilities,
+      kind: "success",
+      result: {
+        compatibility: context.state.compatibility,
+        kernelRelease: context.state.kernelRelease,
+        foundationRoot: context.state.foundationRoot,
+        pinnedSemanticRoot: context.state.pinnedSemanticRoot,
+        officialCorpus: context.state.officialCorpus,
+        supportedCapabilities: context.supportedCapabilities,
+      },
     };
   },
 };

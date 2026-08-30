@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./packages/authoring/src/index.ts",
+    "./cli": "./apps/cli/src/adapter.ts",
     "./protocol": "./packages/protocol/src/index.ts",
     "./http": "./apps/server/src/http.ts",
     "./mcp": "./apps/server/src/mcp.ts"

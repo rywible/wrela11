@@ -144,3 +144,14 @@ test("discovery rejects malformed write compatibility metadata before exposure",
     /fixture-malformed\.operation\.mjs does not export a valid operation contribution/,
   );
 });
+
+test("discovery rejects accessor metadata before it can downgrade a write", async () => {
+  await assert.rejects(
+    createFixtureCorpusOperations({
+      additionalOperationDirectories: [
+        new URL("./fixtures/accessor-operations/", import.meta.url),
+      ],
+    }),
+    /fixture-accessor\.operation\.mjs does not export a valid operation contribution/,
+  );
+});

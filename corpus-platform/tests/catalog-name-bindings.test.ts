@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  AUTHORING_PROTOCOL_VERSION,
   createFixtureCorpusOperations,
 } from "@wrela/corpus-platform";
+import { fixtureOperationRequest as request } from "./fixture-compatibility.ts";
 
 const EMPTY_SET_CLAIM_ID =
   "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f";
@@ -15,14 +15,6 @@ const EMPTY_DERIVED_OBJECT_ID =
 const CERTIFICATION_MANIFEST_ID =
   "8535046bcfa877a6eab4a37f7eae42801eb4e4ead37ead4967d88d873cc18098";
 const ABSENT_FORMAL_OBJECT_ID = "0".repeat(64);
-
-function request(operation: string, input: unknown) {
-  return {
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation,
-    input,
-  };
-}
 
 test("core binds and exactly resolves a project Name Binding without changing formal state", async () => {
   const operations = await createFixtureCorpusOperations();

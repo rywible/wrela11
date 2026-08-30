@@ -6,6 +6,10 @@ import {
   AUTHORING_PROTOCOL_VERSION,
   COMPATIBILITY_DIAGNOSTIC_CODES,
   FIXTURE_CORPUS_STATE,
+  InMemorySearchOverlayStore,
+  SearchOverlay,
+  createFixtureCorpusOperations,
+  createFixtureSearchOverlaySource,
   createOperationService,
   type CorpusOperations,
   type OperationDefinition,
@@ -33,8 +37,7 @@ const matchingWritePreconditions = {
   searchOverlaySchema: "1",
 } as const;
 
-const corpusRoot =
-  "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const corpusRoot = FIXTURE_CORPUS_STATE.officialCorpus.root;
 
 function mcpHostAccepts(schema: unknown, value: unknown): boolean {
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
@@ -596,6 +599,257 @@ test("the explicit v1 extension bag passes every transport and MCP host schema v
       http: { kind: "success", code: "ok" },
       mcp: { kind: "success", code: "ok" },
     },
+  );
+});
+
+test("the shared core rejects an array-valued request extension bag", async () => {
+  const service = createFixtureWriteService();
+  const response = await service.operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_write",
+    extensions: [],
+    writePreconditions: matchingWritePreconditions,
+    input: { value: "must-not-run" },
+  });
+
+  assert.deepEqual(
+    { executions: service.executions(), response: stableDiagnostic(response) },
+    {
+      executions: 0,
+      response: {
+        authoringProtocolVersion: "1.0",
+        operation: "fixture_write",
+        outcome: { kind: "diagnostic", code: "invalid_request" },
+        stage: "request_validation",
+        observedCorpusRoot: corpusRoot,
+        diagnostic: {
+          path: ["extensions"],
+          expected: "object",
+          actual: [],
+        },
+      },
+    },
+  );
+});
+
+test("write compatibility rejects an array-valued precondition extension bag", async () => {
+  const service = createFixtureWriteService();
+  const response = await service.operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_write",
+    writePreconditions: {
+      ...matchingWritePreconditions,
+      extensions: [],
+    },
+    input: { value: "must-not-run" },
+  });
+
+  assert.deepEqual(
+    { executions: service.executions(), response: stableDiagnostic(response) },
+    {
+      executions: 0,
+      response: {
+        authoringProtocolVersion: "1.0",
+        operation: "fixture_write",
+        outcome: {
+          kind: "diagnostic",
+          code: "invalid_write_preconditions",
+        },
+        stage: "compatibility_validation",
+        observedCorpusRoot: corpusRoot,
+        diagnostic: {
+          path: ["writePreconditions", "extensions"],
+          expected: "object",
+          actual: [],
+        },
+      },
+    },
+  );
+});
+
+test("all adapters agree that extension bags cannot be arrays", async (context) => {
+  const service = createFixtureWriteService();
+  const tool = createLiteralMcpTools(service.operations).find(
+    ({ name }) => name === "fixture_write",
+  );
+  assert.ok(tool);
+  const cases = [
+    {
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      extensions: [],
+      writePreconditions: matchingWritePreconditions,
+      input: { value: "must-not-run" },
+    },
+    {
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      writePreconditions: {
+        ...matchingWritePreconditions,
+        extensions: [],
+      },
+      input: { value: "must-not-run" },
+    },
+  ];
+
+  const server = createCorpusHttpServer(service.operations);
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(() => server.close());
+  const address = server.address() as AddressInfo;
+  const observed = [];
+
+  for (const input of cases) {
+    const core = await service.operations.invoke({
+      ...input,
+      operation: "fixture_write",
+    });
+    const cli = await runJsonCli(
+      service.operations,
+      JSON.stringify({ ...input, operation: "fixture_write" }),
+    );
+    const httpResponse = await fetch(
+      `http://127.0.0.1:${address.port}/operations/fixture_write`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    const http = await httpResponse.json();
+    const mcp = await tool.invoke(input);
+
+    observed.push({
+      schemaAccepts: mcpHostAccepts(tool.inputSchema, input),
+      core: stableDiagnostic(core),
+      cli: stableDiagnostic(JSON.parse(cli.stdout)),
+      httpStatus: httpResponse.status,
+      http: stableDiagnostic(http),
+      mcp: stableDiagnostic(mcp.structuredContent),
+    });
+  }
+
+  for (const { core, cli, http, mcp } of observed) {
+    assert.deepEqual(cli, core);
+    assert.deepEqual(http, core);
+    assert.deepEqual(mcp, core);
+  }
+  assert.deepEqual(
+    {
+      executions: service.executions(),
+      schemaAccepts: observed.map(({ schemaAccepts }) => schemaAccepts),
+      codes: observed.map(({ core }) =>
+        (core as { readonly outcome: { readonly code: string } }).outcome.code,
+      ),
+      httpStatuses: observed.map(({ httpStatus }) => httpStatus),
+    },
+    {
+      executions: 0,
+      schemaAccepts: [false, false],
+      codes: ["invalid_request", "invalid_write_preconditions"],
+      httpStatuses: [400, 400],
+    },
+  );
+});
+
+test("every built-in fixture write rejects missing compatibility preconditions before work", async () => {
+  const operations = await createFixtureCorpusOperations();
+  const beforeIndex = await operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "corpus_index_status",
+    input: {},
+  });
+  const bindingKey = "fixture/compatibility-guard";
+  const responses = [
+    await operations.invoke({
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_bind_name",
+      input: {
+        expectedCorpusRoot: corpusRoot,
+        expectedRevision: null,
+        scope: { kind: "public" },
+        key: bindingKey,
+        targetKind: "claim",
+        targetIdentity:
+          "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f",
+      },
+    }),
+    await operations.invoke({
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_delete_index",
+      input: {},
+    }),
+    await operations.invoke({
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_rebuild_index",
+      input: {},
+    }),
+  ];
+  const afterIndex = await operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "corpus_index_status",
+    input: {},
+  });
+  const unresolvedBinding = await operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "corpus_resolve_name",
+    input: { scope: { kind: "public" }, key: bindingKey },
+  });
+
+  assert.deepEqual(
+    operations
+      .list()
+      .filter(({ writeCompatibility }) => writeCompatibility !== undefined)
+      .map(({ name, writeCompatibility }) => ({ name, writeCompatibility })),
+    [
+      {
+        name: "corpus_bind_name",
+        writeCompatibility: { searchOverlaySchema: "not_applicable" },
+      },
+      {
+        name: "corpus_delete_index",
+        writeCompatibility: { searchOverlaySchema: "required" },
+      },
+      {
+        name: "corpus_rebuild_index",
+        writeCompatibility: { searchOverlaySchema: "required" },
+      },
+    ],
+  );
+  assert.deepEqual(
+    responses.map((response) => ({
+      operation: response.operation,
+      outcome: response.outcome,
+      stage: response.stage,
+      path: "diagnostic" in response ? response.diagnostic.path : null,
+    })),
+    ["corpus_bind_name", "corpus_delete_index", "corpus_rebuild_index"].map(
+      (operation) => ({
+        operation,
+        outcome: {
+          kind: "diagnostic",
+          code: "invalid_write_preconditions",
+        },
+        stage: "compatibility_validation",
+        path: ["writePreconditions"],
+      }),
+    ),
+  );
+  assert.deepEqual(afterIndex, beforeIndex);
+  assert.deepEqual(unresolvedBinding.outcome, {
+    kind: "diagnostic",
+    code: "catalog_name_not_found",
+  });
+});
+
+test("fixture composition rejects a Search Overlay resource for another schema", async () => {
+  const mismatchedOverlay = new SearchOverlay(
+    createFixtureSearchOverlaySource(),
+    new InMemorySearchOverlayStore(),
+    "2",
+  );
+
+  await assert.rejects(
+    createFixtureCorpusOperations({ searchOverlay: mismatchedOverlay }),
+    /fixture Search Overlay schema 2 does not match active schema 1/,
   );
 });
 

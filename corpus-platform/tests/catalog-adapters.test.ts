@@ -3,13 +3,13 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import {
-  AUTHORING_PROTOCOL_VERSION,
   createFixtureCorpusOperations,
   type OperationEnvelope,
 } from "@wrela/corpus-platform";
 import { runJsonCli } from "@wrela/corpus-platform/cli";
 import { createCorpusHttpServer } from "@wrela/corpus-platform/http";
 import { createLiteralMcpTools } from "@wrela/corpus-platform/mcp";
+import { fixtureOperationRequest } from "./fixture-compatibility.ts";
 
 const CORPUS_ROOT =
   "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
@@ -26,11 +26,7 @@ type Invoke = (
 ) => Promise<OperationEnvelope>;
 
 function operationRequest(operation: string, input: unknown) {
-  return {
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation,
-    input,
-  };
+  return fixtureOperationRequest(operation, input);
 }
 
 async function exerciseCatalogContract(invoke: Invoke) {
@@ -102,14 +98,16 @@ test("core JSON CLI HTTP and MCP share one fixture-backed Name Binding contract"
   context.after(() => server.close());
   const address = server.address() as AddressInfo;
   const http = await exerciseCatalogContract(async (operation, input) => {
+    const request = operationRequest(operation, input);
     const response = await fetch(
       `http://127.0.0.1:${address.port}/operations/${operation}`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-          input,
+          authoringProtocolVersion: request.authoringProtocolVersion,
+          writePreconditions: request.writePreconditions,
+          input: request.input,
         }),
       },
     );
@@ -128,9 +126,11 @@ test("core JSON CLI HTTP and MCP share one fixture-backed Name Binding contract"
   const mcp = await exerciseCatalogContract(async (operation, input) => {
     const tool = tools.find(({ name }) => name === operation);
     assert.ok(tool);
+    const request = operationRequest(operation, input);
     const result = await tool.invoke({
-      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-      input,
+      authoringProtocolVersion: request.authoringProtocolVersion,
+      writePreconditions: request.writePreconditions,
+      input: request.input,
     });
     return result.structuredContent;
   });

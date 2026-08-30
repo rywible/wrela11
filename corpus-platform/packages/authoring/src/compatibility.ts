@@ -27,9 +27,15 @@ export function isWriteCompatibilityMetadata(
     return false;
   }
 
+  const schemaProperty = Object.getOwnPropertyDescriptor(
+    value,
+    "searchOverlaySchema",
+  );
   return (
-    value.searchOverlaySchema === "required" ||
-    value.searchOverlaySchema === "not_applicable"
+    schemaProperty !== undefined &&
+    "value" in schemaProperty &&
+    (schemaProperty.value === "required" ||
+      schemaProperty.value === "not_applicable")
   );
 }
 
@@ -77,6 +83,17 @@ export function checkWriteCompatibility(
       expected: "object",
       actual: value,
       explanation: "A write must declare its compatibility preconditions.",
+    };
+  }
+
+  if (value.extensions !== undefined && !isJsonRecord(value.extensions)) {
+    return {
+      code: "invalid_write_preconditions",
+      path: ["writePreconditions", "extensions"],
+      expected: "object",
+      actual: value.extensions,
+      explanation:
+        "The optional write-precondition extensions must be a JSON object.",
     };
   }
 

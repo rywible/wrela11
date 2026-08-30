@@ -215,6 +215,21 @@ export function createOperationService(
       const operation =
         typeof request.operation === "string" ? request.operation : null;
 
+      if (
+        request.extensions !== undefined &&
+        !isJsonRecord(request.extensions)
+      ) {
+        return diagnostic(
+          state,
+          operation,
+          "invalid_request",
+          "request_validation",
+          ["extensions"],
+          "The optional request extensions must be a JSON object.",
+          { expected: "object", actual: request.extensions },
+        );
+      }
+
       if (request.authoringProtocolVersion !== AUTHORING_PROTOCOL_VERSION) {
         return diagnostic(
           state,

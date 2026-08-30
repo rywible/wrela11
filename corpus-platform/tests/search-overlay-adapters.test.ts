@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import {
-  AUTHORING_PROTOCOL_VERSION,
   createFixtureCorpusOperations,
   type OperationEnvelope,
 } from "@wrela/corpus-platform";
@@ -14,6 +13,7 @@ import {
   createLiteralMcpTools,
   invokeLiteralMcpTool,
 } from "@wrela/corpus-platform/mcp";
+import { fixtureOperationRequest } from "./fixture-compatibility.ts";
 
 const cliPath = new URL("../apps/cli/src/main.ts", import.meta.url);
 
@@ -46,11 +46,7 @@ const WORKFLOW = [
 ] as const satisfies readonly WorkflowRequest[];
 
 function request({ operation, input }: WorkflowRequest) {
-  return {
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation,
-    input,
-  };
+  return fixtureOperationRequest(operation, input);
 }
 
 test(
@@ -85,14 +81,17 @@ test(
     const http: OperationEnvelope[] = [];
     const httpStatuses: number[] = [];
     for (const step of WORKFLOW) {
+      const operationRequest = request(step);
       const response = await fetch(
         `http://127.0.0.1:${address.port}/operations/${step.operation}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-            input: step.input,
+            authoringProtocolVersion:
+              operationRequest.authoringProtocolVersion,
+            writePreconditions: operationRequest.writePreconditions,
+            input: operationRequest.input,
           }),
           signal: AbortSignal.timeout(1_000),
         },
@@ -104,12 +103,15 @@ test(
     const mcpOperations = await createFixtureCorpusOperations();
     const mcp: OperationEnvelope[] = [];
     for (const step of WORKFLOW) {
+      const operationRequest = request(step);
       const response = await invokeLiteralMcpTool(
         mcpOperations,
         step.operation,
         {
-          authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-          input: step.input,
+          authoringProtocolVersion:
+            operationRequest.authoringProtocolVersion,
+          writePreconditions: operationRequest.writePreconditions,
+          input: operationRequest.input,
         },
       );
       mcp.push(response.structuredContent);

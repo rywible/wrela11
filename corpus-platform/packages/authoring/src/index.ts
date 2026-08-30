@@ -202,6 +202,13 @@ export async function createFixtureCorpusOperations(
   const overlay =
     options.searchOverlay ??
     (await createFixtureSearchOverlay(dependencies.catalog)).overlay;
+  const expectedSearchOverlaySchema =
+    FIXTURE_CORPUS_STATE.compatibility.searchOverlay.schema;
+  if (overlay.schema !== expectedSearchOverlaySchema) {
+    throw new Error(
+      `fixture Search Overlay schema ${overlay.schema} does not match active schema ${expectedSearchOverlaySchema}`,
+    );
+  }
   return createDiscoveredOperationService(
     FIXTURE_CORPUS_STATE,
     [

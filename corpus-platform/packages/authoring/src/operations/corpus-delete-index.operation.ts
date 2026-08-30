@@ -22,6 +22,9 @@ export const operation: OperationDefinition<
     type: "object",
     additionalProperties: false,
   },
+  writeCompatibility: {
+    searchOverlaySchema: "required",
+  },
   accepts,
   async execute(_input, context) {
     const overlay = context.resources.searchOverlay;

@@ -96,6 +96,9 @@ export const operation: OperationDefinition<
     ],
     additionalProperties: false,
   },
+  writeCompatibility: {
+    searchOverlaySchema: "not_applicable",
+  },
   accepts,
   execute(input, context) {
     if (!isCatalogKey(input.key)) {

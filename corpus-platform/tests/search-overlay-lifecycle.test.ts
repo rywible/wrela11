@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  AUTHORING_PROTOCOL_VERSION,
   InMemorySearchOverlayStore,
   SearchOverlay,
   createFixtureCorpusOperations,
   createFixtureSearchOverlay,
   type SearchOverlaySource,
 } from "@wrela/corpus-platform";
+import { fixtureOperationRequest } from "./fixture-compatibility.ts";
 
 const OFFICIAL_CORPUS_ROOT =
   "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
@@ -28,11 +28,7 @@ const SUCCESSOR = {
 } as const;
 
 function request(operation: string, input: unknown = {}) {
-  return {
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation,
-    input,
-  };
+  return fixtureOperationRequest(operation, input);
 }
 
 test("deleting the active index makes search unavailable without changing exact source reads", async () => {

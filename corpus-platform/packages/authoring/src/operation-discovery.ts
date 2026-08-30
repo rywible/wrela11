@@ -11,18 +11,57 @@ import { isWriteCompatibilityMetadata } from "./compatibility.ts";
 import type { CorpusState } from "./state.ts";
 import type { CorpusOperationDependencies } from "./catalog.ts";
 
-function isOperationDefinition(
+function normalizeOperationDefinition(
   value: unknown,
-): value is OperationDefinition<any, any> {
-  return (
-    isJsonRecord(value) &&
-    typeof value.name === "string" &&
-    typeof value.description === "string" &&
-    isJsonRecord(value.inputSchema) &&
-    isWriteCompatibilityMetadata(value.writeCompatibility) &&
-    typeof value.accepts === "function" &&
-    typeof value.execute === "function"
+): OperationDefinition<any, any> | null {
+  if (!isJsonRecord(value)) {
+    return null;
+  }
+
+  const writeCompatibilityProperty = Object.getOwnPropertyDescriptor(
+    value,
+    "writeCompatibility",
   );
+  if (
+    (writeCompatibilityProperty === undefined &&
+      "writeCompatibility" in value) ||
+    (writeCompatibilityProperty !== undefined &&
+      !("value" in writeCompatibilityProperty))
+  ) {
+    return null;
+  }
+  const writeCompatibility = writeCompatibilityProperty?.value;
+  const name = value.name;
+  const description = value.description;
+  const inputSchema = value.inputSchema;
+  const accepts = value.accepts;
+  const execute = value.execute;
+
+  if (
+    typeof name !== "string" ||
+    typeof description !== "string" ||
+    !isJsonRecord(inputSchema) ||
+    !isWriteCompatibilityMetadata(writeCompatibility) ||
+    typeof accepts !== "function" ||
+    typeof execute !== "function"
+  ) {
+    return null;
+  }
+
+  return Object.freeze({
+    name,
+    description,
+    inputSchema,
+    ...(writeCompatibility === undefined
+      ? {}
+      : {
+          writeCompatibility: Object.freeze({
+            searchOverlaySchema: writeCompatibility.searchOverlaySchema,
+          }),
+        }),
+    accepts: accepts as OperationDefinition<any, any>["accepts"],
+    execute: execute as OperationDefinition<any, any>["execute"],
+  });
 }
 
 function isOperationModule(filename: string): boolean {
@@ -62,12 +101,13 @@ export async function discoverOperationDefinitions(
 
       const loaded: unknown = await import(new URL(entry.name, directory).href);
       const contribution = isJsonRecord(loaded) ? loaded.operation : undefined;
-      if (!isOperationDefinition(contribution)) {
+      const definition = normalizeOperationDefinition(contribution);
+      if (definition === null) {
         throw new Error(
           `operation module ${entry.name} does not export a valid operation contribution`,
         );
       }
-      definitions.push(contribution);
+      definitions.push(definition);
     }
   }
 

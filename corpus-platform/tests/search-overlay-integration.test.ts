@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  AUTHORING_PROTOCOL_VERSION,
   createFixtureCorpusOperations,
   type SearchTarget,
 } from "@wrela/corpus-platform";
+import { fixtureOperationRequest as request } from "./fixture-compatibility.ts";
 
 const OFFICIAL_CORPUS_ROOT =
   "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
@@ -21,14 +21,6 @@ const REALIZATION_CLAIM_ID =
   "2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa";
 const CERTIFICATION_MANIFEST_ID =
   "8535046bcfa877a6eab4a37f7eae42801eb4e4ead37ead4967d88d873cc18098";
-
-function request(operation: string, input: unknown) {
-  return {
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation,
-    input,
-  };
-}
 
 function targetIdentity(target: SearchTarget): string {
   return `${target.kind}:${target.identity}`;

@@ -183,7 +183,8 @@ test("every public diagnostic has identical stable meanings across all four surf
         observedCorpusRoot: corpusRoot,
         diagnostic: {
           path: ["operation"],
-          expected: "corpus_graph,corpus_inspect,corpus_status,fixture_outcome",
+          expected:
+            "corpus_bind_name,corpus_graph,corpus_inspect,corpus_resolve_name,corpus_status,fixture_outcome",
           actual: "missing_operation",
         },
       },

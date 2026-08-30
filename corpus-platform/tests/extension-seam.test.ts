@@ -3,7 +3,10 @@ import test from "node:test";
 
 import {
   AUTHORING_PROTOCOL_VERSION,
+  FIXTURE_CORPUS_STATE,
   createFixtureCorpusOperations,
+  createOperationService,
+  type OperationDefinition,
 } from "@wrela/corpus-platform";
 import { createLiteralMcpTools } from "@wrela/corpus-platform/mcp";
 
@@ -41,14 +44,18 @@ test("a feature-local operation is discovered without a central registry edit", 
     },
     {
       operationNames: [
+        "corpus_bind_name",
         "corpus_graph",
         "corpus_inspect",
+        "corpus_resolve_name",
         "corpus_status",
         "fixture_echo",
       ],
       mcpToolNames: [
+        "corpus_bind_name",
         "corpus_graph",
         "corpus_inspect",
+        "corpus_resolve_name",
         "corpus_status",
         "fixture_echo",
       ],
@@ -67,11 +74,50 @@ test("a feature-local operation is discovered without a central registry edit", 
         },
       },
       statusCapabilities: [
+        "corpus_bind_name",
         "corpus_graph",
         "corpus_inspect",
+        "corpus_resolve_name",
         "corpus_status",
         "fixture_echo",
       ],
+    },
+  );
+});
+
+test("the existing two-argument operation-service seam remains compatible", async () => {
+  const fixture: OperationDefinition<Record<string, never>, string> = {
+    name: "fixture_compatibility",
+    description: "Characterize the original operation-service construction seam.",
+    inputSchema: { type: "object", additionalProperties: false },
+    accepts(input): input is Record<string, never> {
+      return (
+        typeof input === "object" &&
+        input !== null &&
+        !Array.isArray(input) &&
+        Object.keys(input).length === 0
+      );
+    },
+    execute() {
+      return { kind: "success", result: "compatible" };
+    },
+  };
+  const operations = createOperationService(FIXTURE_CORPUS_STATE, [fixture]);
+
+  const response = await operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_compatibility",
+    input: {},
+  });
+
+  assert.deepEqual(
+    {
+      outcome: response.outcome,
+      result: "result" in response ? response.result : null,
+    },
+    {
+      outcome: { kind: "success", code: "ok" },
+      result: "compatible",
     },
   );
 });

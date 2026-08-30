@@ -47,6 +47,22 @@ Graph edges retain one canonical source-to-target orientation even for downstrea
 
 Both operations report `malformed_identity`, `unknown_identity`, `kind_mismatch`, and `generation_unavailable` as stable domain diagnostics. They use only identity-addressed fixture snapshots, never mutable catalog names or a Search Overlay, and do not mutate official state. Fixture state, its indexes, and every nested inspection value are deeply frozen. Each successful operation returns a separate defensive deeply immutable copy, so caller mutation cannot affect the fixture or a later response.
 
+### Catalog Name Bindings
+
+`corpus_bind_name` creates or revises a non-formal catalog Name Binding. Its input selects the exact official snapshot with `expectedCorpusRoot`, supplies `expectedRevision` (`null` for creation), and records:
+
+- a `public` scope or a `project` scope with an exact project identifier;
+- a stable lowercase ASCII path key;
+- an optional well-formed Unicode display label;
+- an exact `formal_object`, `claim`, or `proof` identity; and
+- actor metadata taken from the authenticated request context rather than spoofable request JSON.
+
+The fixture verifies the declared kind and identity against its deterministic official-snapshot records before writing. Each successful change creates an immutable binding record with a per-binding revision and catalog-wide revision, then conditionally replaces the fixture catalog head. Repeating the same requested binding returns `unchanged` without adding a revision. A stale revision returns `catalog_conflict` with the current binding and revision.
+
+`corpus_resolve_name` takes one exact scope and key. It does not use prefixes, fuzzy matching, search state, another project, or public/project fallback. Omitting `revision` returns the current binding; supplying it resolves that exact retained historical revision. A miss returns `catalog_name_not_found`.
+
+Catalog storage is disjoint from `FIXTURE_CORPUS_STATE`. Binding or resolving a name cannot change canonical content, Checker results, Certified Corpus State, the pinned Semantic Root, or the Corpus Root. Pinned semantic bindings remain immutable Semantic Root content; neither catalog operation exposes a way to create or revise them.
+
 Core library use:
 
 ```ts
@@ -86,11 +102,13 @@ Adding a contribution does not modify a shared switch or hand-maintained operati
 
 `FIXTURE_CORPUS_STATE` is the only state used by this slice. It pins the approved Checker Contract ID and Foundation Root plus one deterministic generation derived from the accepted `derived-object-after-certification` Checker Contract fixture. The snapshot contains the exact uniqueness Claim and bare establishing Proof, the certified empty-set Derived Object and native certification pair, the Corpus Proof and Claim used for the typed identity Realization projection, the complete accepted WRCI replay request, and the separately digest-addressed Certification Manifest publication record. Its Corpus Root is the one-leaf checkpoint calculated from that exact accepted checking request. The kernel manifest, Required Checker artifact digests, and Semantic Root remain explicit fixture identities, not a released kernel adoption or Wrela release endorsement. Reads perform no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
 
-The status and inspection operations use this deterministic fixture; they do
-not silently follow the official head. Real kernel adoption, Fly deployment and
-authentication, Authoring Model lowering, durable hosted inspection, catalog,
-and search behavior remain owned by later milestone tickets. The official
-publication repository below is independent of the inspection fixture.
+The status and inspection operations use this deterministic formal fixture; the
+separate catalog fixture holds only immutable Name Binding history and its
+mutable head. Neither silently follows the hosted official head. Real kernel
+adoption, Fly authentication, Authoring Model lowering, durable hosted
+inspection and catalog reads, and search behavior remain owned by later
+milestone tickets. The official publication repository below is independent of
+both fixtures.
 
 ## Official publication storage
 

@@ -65,7 +65,13 @@ test("core library reports the deterministic corpus status", async () => {
         root: "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
         headGeneration: 1,
       },
-      supportedCapabilities: ["corpus_graph", "corpus_inspect", "corpus_status"],
+      supportedCapabilities: [
+        "corpus_bind_name",
+        "corpus_graph",
+        "corpus_inspect",
+        "corpus_resolve_name",
+        "corpus_status",
+      ],
     },
   });
 });

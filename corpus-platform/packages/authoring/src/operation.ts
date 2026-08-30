@@ -9,11 +9,31 @@ import {
 } from "../../protocol/src/index.ts";
 
 import type { CorpusState } from "./state.ts";
+import type { CorpusOperationDependencies } from "./catalog.ts";
+
+const UNAVAILABLE_OPERATION_DEPENDENCIES: CorpusOperationDependencies =
+  Object.freeze({
+    catalog: Object.freeze({
+      bind() {
+        return { kind: "conflict" as const, current: null };
+      },
+      resolve() {
+        return null;
+      },
+    }),
+    officialSnapshot: Object.freeze({
+      contains() {
+        return false;
+      },
+    }),
+  });
 
 export interface OperationContext {
   readonly state: CorpusState;
   readonly supportedCapabilities: readonly string[];
   readonly requestContext: OperationRequestContext;
+  readonly catalog: CorpusOperationDependencies["catalog"];
+  readonly officialSnapshot: CorpusOperationDependencies["officialSnapshot"];
 }
 
 export type OperationTransport = "core" | "cli" | "http" | "mcp";
@@ -107,6 +127,7 @@ function diagnostic(
 export function createOperationService(
   state: CorpusState,
   definitions: readonly OperationDefinition<any, any>[],
+  dependencies: CorpusOperationDependencies = UNAVAILABLE_OPERATION_DEPENDENCIES,
 ): CorpusOperations {
   // The discovered contribution set is heterogeneous. Each contribution keeps
   // its input guard beside the typed executor and is erased only here.
@@ -246,6 +267,8 @@ export function createOperationService(
           state,
           supportedCapabilities,
           requestContext,
+          catalog: dependencies.catalog,
+          officialSnapshot: dependencies.officialSnapshot,
         });
       } catch {
         return diagnostic(

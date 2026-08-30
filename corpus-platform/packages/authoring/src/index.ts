@@ -25,6 +25,21 @@ export {
   discoverOperationDefinitions,
 } from "./operation-discovery.ts";
 export {
+  CATALOG_DIAGNOSTIC_CODES,
+  CATALOG_TARGET_KINDS,
+  createFixtureCatalogStore,
+  type CatalogActor,
+  type CatalogBindResult,
+  type CatalogDiagnosticCode,
+  type CatalogScope,
+  type CatalogStore,
+  type CatalogTargetKind,
+  type CorpusOperationDependencies,
+  type NameBinding,
+  type OfficialSnapshotReader,
+  type RequestedNameBinding,
+} from "./catalog.ts";
+export {
   type CorpusCompatibility,
   type CorpusState,
   type KernelReleaseIdentity,
@@ -105,12 +120,21 @@ export type {
   CorpusInspectResult,
 } from "./operations/corpus-inspect.operation.ts";
 export type {
+  CorpusBindNameInput,
+  CorpusBindNameResult,
+} from "./operations/corpus-bind-name.operation.ts";
+export type {
+  CorpusResolveNameInput,
+  CorpusResolveNameResult,
+} from "./operations/corpus-resolve-name.operation.ts";
+export type {
   CorpusStatusInput,
   CorpusStatusResult,
 } from "./operations/corpus-status.operation.ts";
 
 import { createDiscoveredOperationService } from "./operation-discovery.ts";
 import { FIXTURE_CORPUS_STATE } from "./fixtures/status-v1.ts";
+import { createFixtureCorpusOperationDependencies } from "./fixtures/catalog-v1.ts";
 
 export interface FixtureCorpusOperationOptions {
   readonly additionalOperationDirectories?: readonly URL[];
@@ -119,8 +143,12 @@ export interface FixtureCorpusOperationOptions {
 export async function createFixtureCorpusOperations(
   options: FixtureCorpusOperationOptions = {},
 ) {
-  return createDiscoveredOperationService(FIXTURE_CORPUS_STATE, [
-    new URL("./operations/", import.meta.url),
-    ...(options.additionalOperationDirectories ?? []),
-  ]);
+  return createDiscoveredOperationService(
+    FIXTURE_CORPUS_STATE,
+    [
+      new URL("./operations/", import.meta.url),
+      ...(options.additionalOperationDirectories ?? []),
+    ],
+    createFixtureCorpusOperationDependencies(),
+  );
 }

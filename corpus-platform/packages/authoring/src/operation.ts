@@ -11,6 +11,7 @@ import {
 
 import {
   checkWriteCompatibility,
+  isWriteCompatibilityMetadata,
   traceCompatibility,
   type WriteCompatibilityRequirement,
 } from "./compatibility.ts";
@@ -151,10 +152,26 @@ export function createOperationService(
   const operations = new Map<string, OperationDefinition<any, any>>();
 
   for (const definition of definitions) {
+    const writeCompatibility = definition.writeCompatibility;
+    if (!isWriteCompatibilityMetadata(writeCompatibility)) {
+      throw new Error(
+        `invalid writeCompatibility metadata for operation ${definition.name}`,
+      );
+    }
     if (operations.has(definition.name)) {
       throw new Error(`duplicate operation contribution: ${definition.name}`);
     }
-    operations.set(definition.name, definition);
+    const retainedDefinition = Object.freeze({
+      ...definition,
+      ...(writeCompatibility === undefined
+        ? {}
+        : {
+            writeCompatibility: Object.freeze({
+              searchOverlaySchema: writeCompatibility.searchOverlaySchema,
+            }),
+          }),
+    });
+    operations.set(retainedDefinition.name, retainedDefinition);
   }
 
   const supportedCapabilities = Object.freeze([...operations.keys()].sort());

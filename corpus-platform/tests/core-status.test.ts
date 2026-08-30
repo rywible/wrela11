@@ -49,7 +49,7 @@ test("core library reports the deterministic corpus status", async () => {
       kernelRelease: {
         version: "kernel-fixture-v1",
         manifestDigest:
-          "sha256:bea3e0392974f0df47600665c612f30df88830ffcbdd2d0589b87f80bce969a1",
+          "sha256:16842ed49f30ad4fe2ee76b077c0cfc7ab3914dcb6bf03d8e0d166764877f66d",
         processProtocolVersion: "1",
         requiredCheckers: {
           rust: {

@@ -7,6 +7,7 @@ export {
   type DiagnosticEnvelope,
   type OperationEnvelope,
   type OperationRequest,
+  type ProtocolExtensions,
   type SuccessEnvelope,
   type WritePreconditions,
 } from "../../protocol/src/index.ts";
@@ -46,6 +47,7 @@ export {
 } from "./catalog.ts";
 export {
   checkWriteCompatibility,
+  isWriteCompatibilityMetadata,
   traceCompatibility,
   type CompatibilityTrace,
   type WriteCompatibilityFailure,
@@ -60,6 +62,7 @@ export {
   type SemanticRootContext,
   type WrelaReleaseEndorsement,
 } from "./state.ts";
+export type { CompatibilityDeclarationRegistry } from "./declaration-registry.ts";
 export {
   OfficialHeadConflictError,
   OfficialPublicationIntegrityError,

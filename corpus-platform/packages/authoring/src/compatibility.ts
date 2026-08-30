@@ -1,7 +1,10 @@
 import {
+  AUTHORING_PROTOCOL_VERSION,
   isJsonRecord,
   type CompatibilityDiagnosticCode,
 } from "../../protocol/src/index.ts";
+
+import { resolveCompatibilityDeclaration } from "./declaration-registry.ts";
 
 import type {
   CompatibilitySelections,
@@ -11,6 +14,23 @@ import type {
 
 export interface WriteCompatibilityRequirement {
   readonly searchOverlaySchema: "required" | "not_applicable";
+}
+
+export function isWriteCompatibilityMetadata(
+  value: unknown,
+): value is WriteCompatibilityRequirement | undefined {
+  if (value === undefined) {
+    return true;
+  }
+
+  if (!isJsonRecord(value) || Object.keys(value).length !== 1) {
+    return false;
+  }
+
+  return (
+    value.searchOverlaySchema === "required" ||
+    value.searchOverlaySchema === "not_applicable"
+  );
 }
 
 export interface WriteCompatibilityFailure {
@@ -155,12 +175,78 @@ export function traceCompatibility(state: CorpusState): CompatibilityTrace {
     );
   }
 
+  const kernelReleaseManifest = resolveCompatibilityDeclaration(
+    state.compatibilityDeclarations,
+    state.compatibilitySelections.checkerContract.identity,
+  );
+  if (
+    !isJsonRecord(kernelReleaseManifest) ||
+    kernelReleaseManifest.kind !== "kernel-release-manifest" ||
+    typeof kernelReleaseManifest.version !== "string" ||
+    typeof kernelReleaseManifest.checkerContractId !== "string" ||
+    typeof kernelReleaseManifest.foundationRoot !== "string" ||
+    typeof kernelReleaseManifest.processProtocolVersion !== "string"
+  ) {
+    throw new Error(
+      "The Checker Contract selector does not resolve to a kernel release manifest.",
+    );
+  }
+  if (
+    kernelReleaseManifest.checkerContractId !==
+    state.compatibility.checkerContract.id
+  ) {
+    throw new Error(
+      `The kernel release manifest resolves to Checker Contract ${kernelReleaseManifest.checkerContractId}, not ${state.compatibility.checkerContract.id}.`,
+    );
+  }
+  if (kernelReleaseManifest.foundationRoot !== state.foundationRoot) {
+    throw new Error(
+      `The kernel release manifest resolves to Foundation Root ${kernelReleaseManifest.foundationRoot}, not ${state.foundationRoot}.`,
+    );
+  }
+  if (
+    kernelReleaseManifest.version !== state.kernelRelease.version ||
+    kernelReleaseManifest.processProtocolVersion !==
+      state.kernelRelease.processProtocolVersion
+  ) {
+    throw new Error(
+      "The active kernel release identity does not match its retained manifest.",
+    );
+  }
+
   if (
     state.compatibilitySelections.authoringProtocol.kind !==
     "authoring_protocol_declaration"
   ) {
     throw new Error(
       "The Authoring Protocol selector is not an Authoring Protocol declaration.",
+    );
+  }
+
+  const authoringDeclaration = resolveCompatibilityDeclaration(
+    state.compatibilityDeclarations,
+    state.compatibilitySelections.authoringProtocol.identity,
+  );
+  if (
+    !isJsonRecord(authoringDeclaration) ||
+    authoringDeclaration.kind !== "authoring-protocol" ||
+    typeof authoringDeclaration.version !== "string"
+  ) {
+    throw new Error(
+      "The Authoring Protocol selector does not resolve to an Authoring Protocol declaration.",
+    );
+  }
+  if (
+    authoringDeclaration.version !==
+    state.compatibility.authoringProtocol.version
+  ) {
+    throw new Error(
+      `The Authoring Protocol declaration resolves to version ${authoringDeclaration.version}, not ${state.compatibility.authoringProtocol.version}.`,
+    );
+  }
+  if (authoringDeclaration.version !== AUTHORING_PROTOCOL_VERSION) {
+    throw new Error(
+      `The Authoring Protocol declaration is not implemented by this host: ${authoringDeclaration.version}.`,
     );
   }
 
@@ -173,67 +259,182 @@ export function traceCompatibility(state: CorpusState): CompatibilityTrace {
     );
   }
 
+  const searchDeclaration = resolveCompatibilityDeclaration(
+    state.compatibilityDeclarations,
+    state.compatibilitySelections.searchOverlay.identity,
+  );
   if (
-    state.semanticRootContext.endorsement.status === "not_endorsed" &&
-    state.compatibilitySelections.semanticRootManifest.kind ===
-      "wrela_release_declaration"
+    !isJsonRecord(searchDeclaration) ||
+    searchDeclaration.kind !== "search-overlay-schema" ||
+    typeof searchDeclaration.schema !== "string"
   ) {
     throw new Error(
-      "A Wrela release declaration selector requires an explicit endorsement.",
+      "The Search Overlay selector does not resolve to a Search Overlay schema declaration.",
+    );
+  }
+  if (searchDeclaration.schema !== state.compatibility.searchOverlay.schema) {
+    throw new Error(
+      `The Search Overlay declaration resolves to schema ${searchDeclaration.schema}, not ${state.compatibility.searchOverlay.schema}.`,
     );
   }
 
   if (
-    state.semanticRootContext.endorsement.status === "endorsed" &&
-    state.semanticRootContext.endorsement.semanticRoot !==
-      state.pinnedSemanticRoot
+    state.semanticRootContext.availability !== "constructible" &&
+    state.semanticRootContext.availability !== "hosted"
   ) {
     throw new Error(
-      "The Wrela release declaration does not select the pinned Semantic Root.",
+      "Semantic Root availability must be constructible or hosted.",
     );
   }
 
-  if (
-    state.semanticRootContext.endorsement.status === "endorsed" &&
-    state.semanticRootContext.endorsement.semanticRootManifestVersion !==
-      state.compatibility.semanticRootManifest.version
-  ) {
-    throw new Error(
-      "The Wrela release declaration uses a different Semantic Root Manifest version.",
-    );
-  }
+  let semanticRootManifestVersion: string;
+  let semanticRoot: string;
+  let endorsement: SemanticRootContext["endorsement"];
 
-  if (
-    state.semanticRootContext.endorsement.status === "endorsed" &&
-    state.semanticRootContext.endorsement.releaseDeclaration.identity !==
-      state.compatibilitySelections.semanticRootManifest.identity
-  ) {
-    throw new Error(
-      "The Semantic Root Manifest was selected by a different retained Wrela release declaration.",
-    );
+  switch (state.semanticRootContext.endorsement.status) {
+    case "not_endorsed": {
+      if (
+        state.compatibilitySelections.semanticRootManifest.kind !==
+        "semantic_root_manifest"
+      ) {
+        throw new Error(
+          "A Wrela release declaration selector requires an explicit endorsement.",
+        );
+      }
+
+      const manifest = resolveCompatibilityDeclaration(
+        state.compatibilityDeclarations,
+        state.compatibilitySelections.semanticRootManifest.identity,
+      );
+      if (
+        !isJsonRecord(manifest) ||
+        manifest.kind !== "semantic-root-manifest" ||
+        typeof manifest.version !== "string" ||
+        typeof manifest.semanticRoot !== "string"
+      ) {
+        throw new Error(
+          "The Semantic Root Manifest selector does not resolve to a Semantic Root Manifest declaration.",
+        );
+      }
+      if (
+        manifest.version !== state.compatibility.semanticRootManifest.version
+      ) {
+        throw new Error(
+          `The Semantic Root Manifest declaration resolves to version ${manifest.version}, not ${state.compatibility.semanticRootManifest.version}.`,
+        );
+      }
+      if (manifest.semanticRoot !== state.pinnedSemanticRoot) {
+        throw new Error(
+          "The Semantic Root Manifest declaration does not select the pinned Semantic Root.",
+        );
+      }
+
+      semanticRootManifestVersion = manifest.version;
+      semanticRoot = manifest.semanticRoot;
+      endorsement = { status: "not_endorsed" };
+      break;
+    }
+    case "endorsed": {
+      if (
+        state.compatibilitySelections.semanticRootManifest.kind !==
+        "wrela_release_declaration"
+      ) {
+        throw new Error(
+          "An endorsed Semantic Root must be selected by a verified Wrela release declaration.",
+        );
+      }
+      if (
+        state.semanticRootContext.endorsement.releaseDeclaration.kind !==
+          "wrela_release_declaration" ||
+        state.semanticRootContext.endorsement.releaseDeclaration.identity !==
+          state.compatibilitySelections.semanticRootManifest.identity
+      ) {
+        throw new Error(
+          "The Semantic Root Manifest was selected by a different retained Wrela release declaration.",
+        );
+      }
+
+      const releaseDeclaration = resolveCompatibilityDeclaration(
+        state.compatibilityDeclarations,
+        state.compatibilitySelections.semanticRootManifest.identity,
+      );
+      if (
+        !isJsonRecord(releaseDeclaration) ||
+        typeof releaseDeclaration.wrelaVersion !== "string" ||
+        typeof releaseDeclaration.semanticRoot !== "string" ||
+        typeof releaseDeclaration.semanticRootManifestVersion !== "string"
+      ) {
+        throw new Error(
+          "The Semantic Root Manifest selector does not resolve to a Wrela release declaration.",
+        );
+      }
+      if (
+        releaseDeclaration.wrelaVersion !==
+        state.semanticRootContext.endorsement.wrelaVersion
+      ) {
+        throw new Error(
+          `The Wrela release declaration resolves to version ${releaseDeclaration.wrelaVersion}, not ${state.semanticRootContext.endorsement.wrelaVersion}.`,
+        );
+      }
+      if (
+        releaseDeclaration.semanticRoot !==
+          state.semanticRootContext.endorsement.semanticRoot ||
+        releaseDeclaration.semanticRoot !== state.pinnedSemanticRoot
+      ) {
+        throw new Error(
+          "The Wrela release declaration does not select the pinned Semantic Root.",
+        );
+      }
+      if (
+        releaseDeclaration.semanticRootManifestVersion !==
+          state.semanticRootContext.endorsement.semanticRootManifestVersion ||
+        releaseDeclaration.semanticRootManifestVersion !==
+          state.compatibility.semanticRootManifest.version
+      ) {
+        throw new Error(
+          "The Wrela release declaration uses a different Semantic Root Manifest version.",
+        );
+      }
+
+      semanticRootManifestVersion =
+        releaseDeclaration.semanticRootManifestVersion;
+      semanticRoot = releaseDeclaration.semanticRoot;
+      endorsement = {
+        status: "endorsed",
+        wrelaVersion: releaseDeclaration.wrelaVersion,
+        semanticRoot: releaseDeclaration.semanticRoot,
+        semanticRootManifestVersion:
+          releaseDeclaration.semanticRootManifestVersion,
+        releaseDeclaration:
+          state.compatibilitySelections.semanticRootManifest,
+      };
+      break;
+    }
+    default:
+      throw new Error("The Semantic Root endorsement state is invalid.");
   }
 
   return {
     checkerContract: {
-      ...state.compatibility.checkerContract,
+      id: kernelReleaseManifest.checkerContractId,
       selectedBy: state.compatibilitySelections.checkerContract,
     },
     authoringProtocol: {
-      ...state.compatibility.authoringProtocol,
+      version: authoringDeclaration.version,
       selectedBy: state.compatibilitySelections.authoringProtocol,
     },
     semanticRootManifest: {
-      ...state.compatibility.semanticRootManifest,
+      version: semanticRootManifestVersion,
       selectedBy: state.compatibilitySelections.semanticRootManifest,
     },
     searchOverlay: {
-      ...state.compatibility.searchOverlay,
+      schema: searchDeclaration.schema,
       selectedBy: state.compatibilitySelections.searchOverlay,
     },
     semanticRoot: {
-      root: state.pinnedSemanticRoot,
+      root: semanticRoot,
       availability: state.semanticRootContext.availability,
-      endorsement: state.semanticRootContext.endorsement,
+      endorsement,
     },
   };
 }

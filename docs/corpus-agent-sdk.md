@@ -212,7 +212,7 @@ Four identities or versions evolve independently:
 3. Semantic Root Manifest version — the structure used by Wrela releases to select language meaning.
 4. Search Overlay schema — disposable catalog projection and query behavior.
 
-Every write declares the versions and exact formal roots it expects. A mismatch is explicit and never triggers implicit migration. Within one released major Authoring Protocol version, additions are backward compatible and existing field meanings do not change. A breaking shape or meaning change requires a new major version. Tigris object layout is not a fifth public compatibility surface.
+Every write declares the versions and exact formal roots it expects. A mismatch is explicit and never triggers implicit migration. Within one released major Authoring Protocol version, additions are backward compatible and existing field meanings do not change. Cross-transport additions use the request or write-precondition `extensions` object so closed host schemas can accept fields intended for later v1 readers. A breaking shape or meaning change requires a new major version. Tigris object layout is not a fifth public compatibility surface.
 
 ## Acceptance and failure scenarios
 

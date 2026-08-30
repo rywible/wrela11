@@ -1,4 +1,5 @@
 import {
+  isWriteCompatibilityMetadata,
   type CorpusOperations,
   type OperationEnvelope,
   type OperationRequestContext,
@@ -44,6 +45,7 @@ export async function invokeLiteralMcpTool(
     ? {
         authoringProtocolVersion: input.authoringProtocolVersion,
         operation: toolName,
+        extensions: input.extensions,
         writePreconditions: input.writePreconditions,
         input: input.input,
       }
@@ -69,28 +71,41 @@ export function createLiteralMcpTools(
   options: LiteralMcpAdapterOptions = {},
 ): readonly LiteralMcpTool[] {
   return operations.list().map((descriptor) => {
+    const writeCompatibility = descriptor.writeCompatibility;
+    if (!isWriteCompatibilityMetadata(writeCompatibility)) {
+      throw new Error(
+        `invalid writeCompatibility metadata for operation ${descriptor.name}`,
+      );
+    }
     const writePreconditionFields = [
       "checkerContractId",
       "foundationRoot",
       "semanticRootManifestVersion",
       "semanticRoot",
-      ...(descriptor.writeCompatibility?.searchOverlaySchema === "required"
+      ...(writeCompatibility?.searchOverlaySchema === "required"
         ? ["searchOverlaySchema"]
         : []),
     ];
     const writePreconditions =
-      descriptor.writeCompatibility === undefined
+      writeCompatibility === undefined
         ? {}
         : {
             writePreconditions: {
               type: "object",
               properties: Object.fromEntries(
-                writePreconditionFields.map((field) => [
-                  field,
-                  { type: "string" },
-                ]),
+                [
+                  ...writePreconditionFields.map((field) => [
+                    field,
+                    { type: "string" },
+                  ]),
+                  [
+                    "extensions",
+                    { type: "object", additionalProperties: true },
+                  ],
+                ],
               ),
               required: writePreconditionFields,
+              additionalProperties: false,
             },
           };
 
@@ -103,12 +118,16 @@ export function createLiteralMcpTools(
           authoringProtocolVersion: {
             type: "string",
           },
+          extensions: {
+            type: "object",
+            additionalProperties: true,
+          },
           ...writePreconditions,
           input: descriptor.inputSchema,
         },
         required: [
           "authoringProtocolVersion",
-          ...(descriptor.writeCompatibility === undefined
+          ...(writeCompatibility === undefined
             ? []
             : ["writePreconditions"]),
           "input",

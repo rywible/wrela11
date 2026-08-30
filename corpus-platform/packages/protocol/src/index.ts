@@ -27,9 +27,12 @@ export type CompatibilityDiagnosticCode =
 export interface OperationRequest {
   readonly authoringProtocolVersion: string;
   readonly operation: string;
+  readonly extensions?: ProtocolExtensions;
   readonly writePreconditions?: WritePreconditions;
   readonly input: unknown;
 }
+
+export type ProtocolExtensions = Readonly<Record<string, unknown>>;
 
 export interface WritePreconditions {
   readonly checkerContractId: string;
@@ -37,6 +40,7 @@ export interface WritePreconditions {
   readonly semanticRootManifestVersion: string;
   readonly semanticRoot: string;
   readonly searchOverlaySchema?: string;
+  readonly extensions?: ProtocolExtensions;
 }
 
 export interface SuccessOutcome {

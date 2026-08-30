@@ -45,3 +45,28 @@ test("protocol and search strata resolve to separate retained declarations", asy
     },
   );
 });
+
+test("the fixture registry immutably retains exact bytes for every active selector", () => {
+  const identities = [
+    FIXTURE_CORPUS_STATE.compatibilitySelections.checkerContract.identity,
+    FIXTURE_CORPUS_STATE.compatibilitySelections.authoringProtocol.identity,
+    FIXTURE_CORPUS_STATE.compatibilitySelections.semanticRootManifest.identity,
+    FIXTURE_CORPUS_STATE.compatibilitySelections.searchOverlay.identity,
+  ];
+
+  assert.equal(
+    Object.isFrozen(FIXTURE_CORPUS_STATE.compatibilityDeclarations),
+    true,
+  );
+  for (const identity of identities) {
+    const bytes =
+      FIXTURE_CORPUS_STATE.compatibilityDeclarations.resolve(identity);
+    if (bytes === undefined) {
+      assert.fail(`missing retained fixture declaration ${identity}`);
+    }
+    assert.equal(
+      `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+      identity,
+    );
+  }
+});

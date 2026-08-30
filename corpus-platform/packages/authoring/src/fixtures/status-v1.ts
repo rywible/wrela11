@@ -1,5 +1,6 @@
 import type { CorpusState } from "../state.ts";
 import { AUTHORING_PROTOCOL_VERSION } from "../../../protocol/src/index.ts";
+import { createCompatibilityDeclarationRegistry } from "../declaration-registry.ts";
 import { deepFreeze } from "../immutable.ts";
 import { FIXTURE_CHECKER_REQUEST_BASE64 } from "./checker-request-v1.ts";
 import { createCanonicalFixtureProjections } from "./canonical-projections-v1.ts";
@@ -52,7 +53,75 @@ const CERTIFICATION_MANIFEST_BYTES = Buffer.from(
   JSON.stringify(CERTIFICATION_MANIFEST_CONTENT),
 );
 
+const AUTHORING_PROTOCOL_DECLARATION = `{
+  "kind": "authoring-protocol",
+  "version": "1.0",
+  "major": 1,
+  "compatibleChanges": ["additive_fields"],
+  "breakingChangesRequireNewMajor": true
+}
+`;
+
+const WRELA_RELEASE_DECLARATION = `{
+  "semanticRootManifestVersion": "1",
+  "wrelaVersion": "wrela-fixture-v1",
+  "semanticRoot": "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93"
+}
+`;
+
+const SEARCH_OVERLAY_SCHEMA_DECLARATION = `{
+  "kind": "search-overlay-schema",
+  "schema": "1"
+}
+`;
+
+const KERNEL_RELEASE_MANIFEST = `{
+  "kind": "kernel-release-manifest",
+  "version": "kernel-fixture-v1",
+  "checkerContractId": "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
+  "foundationRoot": "522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e",
+  "processProtocolVersion": "1"
+}
+`;
+
+const SEMANTIC_ROOT_MANIFEST = `{
+  "kind": "semantic-root-manifest",
+  "version": "1",
+  "semanticRoot": "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93"
+}
+`;
+
+export const FIXTURE_COMPATIBILITY_DECLARATIONS =
+  createCompatibilityDeclarationRegistry([
+    {
+      identity:
+        "sha256:c632936ff3917c82f2d76a81dd47c146692cb719a8cf3a0f26806602a4583fa5",
+      bytes: AUTHORING_PROTOCOL_DECLARATION,
+    },
+    {
+      identity:
+        "sha256:7cd16be144cf7ee23e69df20eef6646517f25d9cb3152ee9e162ace1737cc15e",
+      bytes: WRELA_RELEASE_DECLARATION,
+    },
+    {
+      identity:
+        "sha256:1e932debcc9f227e92efa4c280a150d0f8d9548cdd1276ff906b845862439113",
+      bytes: SEARCH_OVERLAY_SCHEMA_DECLARATION,
+    },
+    {
+      identity:
+        "sha256:16842ed49f30ad4fe2ee76b077c0cfc7ab3914dcb6bf03d8e0d166764877f66d",
+      bytes: KERNEL_RELEASE_MANIFEST,
+    },
+    {
+      identity:
+        "sha256:68b83bc9268948edc66b2b242423053c2ba188379222f7816fbda01bea061ad7",
+      bytes: SEMANTIC_ROOT_MANIFEST,
+    },
+  ]);
+
 export const FIXTURE_CORPUS_STATE = deepFreeze({
+  compatibilityDeclarations: FIXTURE_COMPATIBILITY_DECLARATIONS,
   compatibility: {
     checkerContract: {
       id: "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
@@ -71,7 +140,7 @@ export const FIXTURE_CORPUS_STATE = deepFreeze({
     checkerContract: {
       kind: "kernel_release_manifest",
       identity:
-        "sha256:bea3e0392974f0df47600665c612f30df88830ffcbdd2d0589b87f80bce969a1",
+        "sha256:16842ed49f30ad4fe2ee76b077c0cfc7ab3914dcb6bf03d8e0d166764877f66d",
     },
     authoringProtocol: {
       kind: "authoring_protocol_declaration",
@@ -92,7 +161,7 @@ export const FIXTURE_CORPUS_STATE = deepFreeze({
   kernelRelease: {
     version: "kernel-fixture-v1",
     manifestDigest:
-      "sha256:bea3e0392974f0df47600665c612f30df88830ffcbdd2d0589b87f80bce969a1",
+      "sha256:16842ed49f30ad4fe2ee76b077c0cfc7ab3914dcb6bf03d8e0d166764877f66d",
     processProtocolVersion: "1",
     requiredCheckers: {
       rust: {

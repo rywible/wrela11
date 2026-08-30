@@ -7,6 +7,7 @@ import {
   type OperationDefinition,
   type OperationResources,
 } from "./operation.ts";
+import { isWriteCompatibilityMetadata } from "./compatibility.ts";
 import type { CorpusState } from "./state.ts";
 import type { CorpusOperationDependencies } from "./catalog.ts";
 
@@ -18,6 +19,7 @@ function isOperationDefinition(
     typeof value.name === "string" &&
     typeof value.description === "string" &&
     isJsonRecord(value.inputSchema) &&
+    isWriteCompatibilityMetadata(value.writeCompatibility) &&
     typeof value.accepts === "function" &&
     typeof value.execute === "function"
   );

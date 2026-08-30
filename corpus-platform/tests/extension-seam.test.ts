@@ -133,3 +133,14 @@ test("the existing two-argument operation-service seam remains compatible", asyn
     },
   );
 });
+
+test("discovery rejects malformed write compatibility metadata before exposure", async () => {
+  await assert.rejects(
+    createFixtureCorpusOperations({
+      additionalOperationDirectories: [
+        new URL("./fixtures/malformed-operations/", import.meta.url),
+      ],
+    }),
+    /fixture-malformed\.operation\.mjs does not export a valid operation contribution/,
+  );
+});

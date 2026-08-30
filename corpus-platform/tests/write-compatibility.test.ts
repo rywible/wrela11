@@ -7,6 +7,7 @@ import {
   COMPATIBILITY_DIAGNOSTIC_CODES,
   FIXTURE_CORPUS_STATE,
   createOperationService,
+  type CorpusOperations,
   type OperationDefinition,
   type WriteCompatibilityRequirement,
 } from "@wrela/corpus-platform";
@@ -35,11 +36,60 @@ const matchingWritePreconditions = {
 const corpusRoot =
   "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+function mcpHostAccepts(schema: unknown, value: unknown): boolean {
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    return true;
+  }
+
+  const typedSchema = schema as Readonly<Record<string, unknown>>;
+  if (typedSchema.type === "string") {
+    return typeof value === "string";
+  }
+  if (typedSchema.type !== "object") {
+    return true;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+
+  const objectValue = value as Readonly<Record<string, unknown>>;
+  const properties =
+    typeof typedSchema.properties === "object" &&
+    typedSchema.properties !== null &&
+    !Array.isArray(typedSchema.properties)
+      ? (typedSchema.properties as Readonly<Record<string, unknown>>)
+      : {};
+  const required = Array.isArray(typedSchema.required)
+    ? typedSchema.required
+    : [];
+
+  for (const field of required) {
+    if (typeof field === "string" && !(field in objectValue)) {
+      return false;
+    }
+  }
+  for (const [field, fieldValue] of Object.entries(objectValue)) {
+    const fieldSchema = properties[field];
+    if (fieldSchema === undefined) {
+      if (typedSchema.additionalProperties === false) {
+        return false;
+      }
+      continue;
+    }
+    if (!mcpHostAccepts(fieldSchema, fieldValue)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function createFixtureWriteService(
   searchOverlaySchema: WriteCompatibilityRequirement["searchOverlaySchema"] =
     "required",
 ) {
   let executions = 0;
+  const writeCompatibility = { searchOverlaySchema };
   const operation: OperationDefinition<FixtureWriteInput> = {
     name: "fixture_write",
     description: "Exercise compatibility validation before a fixture write.",
@@ -51,7 +101,7 @@ function createFixtureWriteService(
       required: ["value"],
       additionalProperties: false,
     },
-    writeCompatibility: { searchOverlaySchema },
+    writeCompatibility,
     accepts(input: unknown): input is FixtureWriteInput {
       return (
         typeof input === "object" &&
@@ -72,6 +122,7 @@ function createFixtureWriteService(
   return {
     operations: createOperationService(FIXTURE_CORPUS_STATE, [operation]),
     executions: () => executions,
+    writeCompatibility,
   };
 }
 
@@ -372,6 +423,53 @@ test("a write does not acquire an unrelated Search Overlay schema precondition",
   );
 });
 
+test("validated write metadata cannot be weakened after service construction", async () => {
+  const service = createFixtureWriteService();
+  (
+    service.writeCompatibility as {
+      searchOverlaySchema: string;
+    }
+  ).searchOverlaySchema = "requred";
+  const {
+    searchOverlaySchema: _missingSearchOverlaySchema,
+    ...incompletePreconditions
+  } = matchingWritePreconditions;
+
+  const response = await service.operations.invoke({
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_write",
+    writePreconditions: incompletePreconditions,
+    input: { value: "must-not-run" },
+  });
+
+  assert.deepEqual(
+    {
+      descriptor: service.operations.list()[0]?.writeCompatibility,
+      executions: service.executions(),
+      response: stableDiagnostic(response),
+    },
+    {
+      descriptor: { searchOverlaySchema: "required" },
+      executions: 0,
+      response: {
+        authoringProtocolVersion: "1.0",
+        operation: "fixture_write",
+        outcome: {
+          kind: "diagnostic",
+          code: "invalid_write_preconditions",
+        },
+        stage: "compatibility_validation",
+        observedCorpusRoot: corpusRoot,
+        diagnostic: {
+          path: ["writePreconditions", "searchOverlaySchema"],
+          expected: "string",
+          actual: null,
+        },
+      },
+    },
+  );
+});
+
 test("core CLI HTTP and MCP preserve the same write compatibility diagnostic", async (context) => {
   const service = createFixtureWriteService();
   const request = {
@@ -436,6 +534,71 @@ test("core CLI HTTP and MCP preserve the same write compatibility diagnostic", a
   );
 });
 
+test("the explicit v1 extension bag passes every transport and MCP host schema validation", async (context) => {
+  const service = createFixtureWriteService();
+  const request = {
+    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+    operation: "fixture_write",
+    extensions: {
+      futureRequestField: { retainedForFutureReaders: true },
+    },
+    writePreconditions: {
+      ...matchingWritePreconditions,
+      extensions: {
+        futurePrecondition: "ignored-by-v1",
+      },
+    },
+    input: { value: "stable" },
+  };
+  const mcpInput = {
+    authoringProtocolVersion: request.authoringProtocolVersion,
+    extensions: request.extensions,
+    writePreconditions: request.writePreconditions,
+    input: request.input,
+  };
+  const tool = createLiteralMcpTools(service.operations).find(
+    ({ name }) => name === "fixture_write",
+  );
+  assert.ok(tool);
+
+  const core = await service.operations.invoke(request);
+  const cli = await runJsonCli(service.operations, JSON.stringify(request));
+  const server = createCorpusHttpServer(service.operations);
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(() => server.close());
+  const address = server.address() as AddressInfo;
+  const httpResponse = await fetch(
+    `http://127.0.0.1:${address.port}/operations/fixture_write`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(mcpInput),
+    },
+  );
+  const http = (await httpResponse.json()) as { readonly outcome: unknown };
+  const mcp = await tool.invoke(mcpInput);
+
+  assert.deepEqual(
+    {
+      schemaAccepts: mcpHostAccepts(tool.inputSchema, mcpInput),
+      executions: service.executions(),
+      core: core.outcome,
+      cli: JSON.parse(cli.stdout).outcome,
+      http: http.outcome,
+      mcp: mcp.structuredContent.outcome,
+    },
+    {
+      schemaAccepts: true,
+      executions: 4,
+      core: { kind: "success", code: "ok" },
+      cli: { kind: "success", code: "ok" },
+      http: { kind: "success", code: "ok" },
+      mcp: { kind: "success", code: "ok" },
+    },
+  );
+});
+
 test("a literal MCP write tool declares every relevant precondition", () => {
   const service = createFixtureWriteService();
   const tool = createLiteralMcpTools(service.operations).find(
@@ -447,6 +610,10 @@ test("a literal MCP write tool declares every relevant precondition", () => {
     type: "object",
     properties: {
       authoringProtocolVersion: { type: "string" },
+      extensions: {
+        type: "object",
+        additionalProperties: true,
+      },
       writePreconditions: {
         type: "object",
         properties: {
@@ -455,6 +622,10 @@ test("a literal MCP write tool declares every relevant precondition", () => {
           semanticRootManifestVersion: { type: "string" },
           semanticRoot: { type: "string" },
           searchOverlaySchema: { type: "string" },
+          extensions: {
+            type: "object",
+            additionalProperties: true,
+          },
         },
         required: [
           "checkerContractId",
@@ -463,6 +634,7 @@ test("a literal MCP write tool declares every relevant precondition", () => {
           "semanticRoot",
           "searchOverlaySchema",
         ],
+        additionalProperties: false,
       },
       input: {
         type: "object",
@@ -481,4 +653,52 @@ test("write compatibility diagnostics have distinct stable codes", () => {
     "invalid_write_preconditions",
     ...exactMismatchCases.map(({ code }) => code),
   ]);
+});
+
+test("service construction rejects null write compatibility metadata", () => {
+  const malformedOperation = {
+    name: "fixture_malformed_write",
+    description: "Malformed write metadata must never reach an adapter.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+    },
+    writeCompatibility: null,
+    accepts(input: unknown) {
+      return typeof input === "object" && input !== null;
+    },
+    execute() {
+      return { kind: "success", result: {} } as const;
+    },
+  } as unknown as OperationDefinition;
+
+  assert.throws(
+    () => createOperationService(FIXTURE_CORPUS_STATE, [malformedOperation]),
+    /invalid writeCompatibility metadata for operation fixture_malformed_write/,
+  );
+});
+
+test("the MCP adapter rejects malformed descriptor metadata before exposing a tool", () => {
+  const malformedOperations = {
+    list() {
+      return [
+        {
+          name: "fixture_malformed_write",
+          description: "Malformed write metadata must never reach a tool.",
+          inputSchema: { type: "object" },
+          writeCompatibility: {
+            searchOverlaySchema: "requred",
+          },
+        },
+      ];
+    },
+    async invoke() {
+      throw new Error("must not be invoked");
+    },
+  } as unknown as CorpusOperations;
+
+  assert.throws(
+    () => createLiteralMcpTools(malformedOperations),
+    /invalid writeCompatibility metadata for operation fixture_malformed_write/,
+  );
 });

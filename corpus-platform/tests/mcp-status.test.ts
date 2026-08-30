@@ -37,6 +37,10 @@ test("literal MCP corpus_status tool returns the core envelope as structured con
           authoringProtocolVersion: {
             type: "string",
           },
+          extensions: {
+            type: "object",
+            additionalProperties: true,
+          },
           input: {
             type: "object",
             additionalProperties: false,

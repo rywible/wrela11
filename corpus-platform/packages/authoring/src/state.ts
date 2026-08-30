@@ -1,4 +1,5 @@
 import type { CorpusInspectionSnapshot } from "./corpus-record.ts";
+import type { CompatibilityDeclarationRegistry } from "./declaration-registry.ts";
 
 export interface KernelReleaseIdentity {
   readonly version: string;
@@ -43,12 +44,16 @@ export interface ImmutableCompatibilitySelector<
   readonly identity: string;
 }
 
-export interface CompatibilitySelections {
+export interface CompatibilitySelections<
+  SemanticRootSelectorKind extends
+    | "semantic_root_manifest"
+    | "wrela_release_declaration" =
+    | "semantic_root_manifest"
+    | "wrela_release_declaration",
+> {
   readonly checkerContract: ImmutableCompatibilitySelector<"kernel_release_manifest">;
   readonly authoringProtocol: ImmutableCompatibilitySelector<"authoring_protocol_declaration">;
-  readonly semanticRootManifest: ImmutableCompatibilitySelector<
-    "semantic_root_manifest" | "wrela_release_declaration"
-  >;
+  readonly semanticRootManifest: ImmutableCompatibilitySelector<SemanticRootSelectorKind>;
   readonly searchOverlay: ImmutableCompatibilitySelector<"search_overlay_schema_declaration">;
 }
 
@@ -64,21 +69,41 @@ export interface UnendorsedSemanticRoot {
   readonly status: "not_endorsed";
 }
 
-export interface SemanticRootContext {
+export interface EndorsedSemanticRootContext {
   readonly availability: "constructible" | "hosted";
-  readonly endorsement: WrelaReleaseEndorsement | UnendorsedSemanticRoot;
+  readonly endorsement: WrelaReleaseEndorsement;
 }
 
-export interface CorpusState {
+export interface UnendorsedSemanticRootContext {
+  readonly availability: "constructible" | "hosted";
+  readonly endorsement: UnendorsedSemanticRoot;
+}
+
+export type SemanticRootContext =
+  | EndorsedSemanticRootContext
+  | UnendorsedSemanticRootContext;
+
+interface CorpusStateBase {
+  readonly compatibilityDeclarations: CompatibilityDeclarationRegistry;
   readonly compatibility: CorpusCompatibility;
-  readonly compatibilitySelections: CompatibilitySelections;
   readonly kernelRelease: KernelReleaseIdentity;
   readonly foundationRoot: string;
   readonly pinnedSemanticRoot: string;
-  readonly semanticRootContext: SemanticRootContext;
   readonly officialCorpus: {
     readonly root: string;
     readonly headGeneration: number;
   };
   readonly inspectionSnapshots: readonly CorpusInspectionSnapshot[];
 }
+
+export type CorpusState = CorpusStateBase &
+  (
+    | {
+        readonly compatibilitySelections: CompatibilitySelections<"wrela_release_declaration">;
+        readonly semanticRootContext: EndorsedSemanticRootContext;
+      }
+    | {
+        readonly compatibilitySelections: CompatibilitySelections<"semantic_root_manifest">;
+        readonly semanticRootContext: UnendorsedSemanticRootContext;
+      }
+  );

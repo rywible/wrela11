@@ -26,7 +26,9 @@ Every response is one `OperationEnvelope` with:
 
 The common request diagnostics are `invalid_request`, `unsupported_authoring_protocol`, `operation_not_supported`, and `invalid_operation_input`. An unexpected contributed-operation failure becomes the non-leaking `operation_failed` diagnostic at `operation_execution`; it never rejects the public invocation promise with the thrown error. A contributed operation may also return its own stable domain diagnostic and stage through the same envelope.
 
-`corpus_status` reports the Checker Contract, Authoring Protocol, Semantic Root Manifest, and Search Overlay compatibility strata; the active fixture kernel release and Required Checker artifact identities; the Foundation Root; pinned Semantic Root; official Corpus Root and head generation; and the sorted supported-operation capabilities.
+`corpus_status` reports the Checker Contract, Authoring Protocol, Semantic Root Manifest, and Search Overlay compatibility strata; the active fixture kernel release and Required Checker artifact identities; the Foundation Root; pinned Semantic Root; official Corpus Root and head generation; and the sorted supported-operation capabilities. Its additive `compatibilityTrace` associates each stratum with the exact immutable declaration or release manifest that selected it. The trace contains only public content identities and declaration kinds, never Tigris keys, bucket paths, or another storage-layout version.
+
+The trace reports Semantic Root availability separately from endorsement. A root may be `constructible` or `hosted` while its endorsement remains `not_endorsed`. An `endorsed` result additionally names one Wrela version, the exact Semantic Root and Semantic Root Manifest version it selected, and the content identity of its retained Wrela release declaration. Service construction rejects inconsistent release declarations rather than guessing which identity was intended.
 
 `corpus_inspect` reads one exact `claim`, `proof`, `derived_object`, or `certification_manifest` identity at an explicit snapshot generation. Its result includes the explicit identity domain, calculated content identity, a discriminated projection of the canonical content, complete canonical bytes in base64, declared dependencies, and establishing Proof information. Claim, Derived Object, and Proof projections expose typed terms, formulas, dependencies, Proof format, and every Proof step without requiring knowledge of the private Checker binary tags. The raw bytes remain a separate read-only inspection field; no operation in this slice accepts them as authoring input.
 
@@ -98,6 +100,29 @@ Operation contributions are discovered deterministically from files named `*.ope
 
 Adding a contribution does not modify a shared switch or hand-maintained operation registry. The generic service, HTTP routing, capability reporting, and MCP tool projection consume the discovered descriptors automatically. Duplicate operation names fail service construction.
 
+## Write compatibility preconditions
+
+A write contribution declares `writeCompatibility`; its presence marks the operation as a write and states whether the Search Overlay schema is relevant. Before validating operation input or invoking the executor, the shared operation service requires `writePreconditions` containing the expected Checker Contract ID, Foundation Root, Semantic Root Manifest version, and exact Semantic Root. A Search Overlay write also requires the expected Search Overlay schema. The request's existing `authoringProtocolVersion` is the Authoring Protocol precondition.
+
+```json
+{
+  "authoringProtocolVersion": "1.0",
+  "operation": "example_write",
+  "writePreconditions": {
+    "checkerContractId": "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
+    "foundationRoot": "522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e",
+    "semanticRootManifestVersion": "1",
+    "semanticRoot": "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93",
+    "searchOverlaySchema": "1"
+  },
+  "input": {}
+}
+```
+
+Missing declarations produce `invalid_write_preconditions`. Exact mismatches produce the distinct stable codes `checker_contract_mismatch`, `foundation_root_mismatch`, `semantic_root_manifest_version_mismatch`, `semantic_root_mismatch`, and, when relevant, `search_overlay_schema_mismatch`, each with the active value in `expected` and the request value in `actual`. No path silently migrates or rewrites the request. The live Corpus Root remains an observed checkpoint rather than a compatibility veto, preserving later recheck-on-live-state admission semantics.
+
+The Authoring Protocol and Search Overlay selectors resolve to separate content-addressed declarations under `packages/protocol/declarations/`. Protocol v1 permits additive fields while retaining existing field meanings. A request that claims a new major is rejected until that major has its own declaration and implementation; this slice does not reinterpret v1 lowering or field meanings.
+
 ## Disposable Search Overlay
 
 The fixture exposes `corpus_search`, `corpus_index_status`, `corpus_delete_index`, and `corpus_rebuild_index` through the same core, JSON CLI, HTTP, and MCP operation spine. A search request declares its matching mode and page size explicitly:
@@ -133,7 +158,7 @@ The builder enforces source-string and aggregate source-byte bounds before norma
 
 ## Deterministic fixture
 
-`FIXTURE_CORPUS_STATE` pins the approved Checker Contract ID and Foundation Root plus one reviewed official admission. The inspection fixture exposes that admission's exact formal identities as structured canonical content, includes the complete accepted WRCI replay request, and publishes a separately digest-addressed Certification Manifest record. Search projects only native Claim, Proof, and Derived Object records from the inspection snapshot whose generation and Corpus Root exactly match the official head. A Realization therefore remains its native Claim. The non-native Certification Manifest stays exactly inspectable publication metadata but is excluded from formal discovery. Catalog `formal_object` bindings map back to the native `derived_object` search target; every other exact catalog kind is preserved. The fixture imports only reviewed identities, certification, and checkpoints; it does not reproduce a canonical encoder or Corpus Root calculation. The separate fixture catalog holds only immutable Name Binding history and its mutable head. The kernel manifest, Required Checker artifact digests, and Semantic Root remain explicit fixture identities, not a released kernel adoption or Wrela release endorsement. Runtime fixture use performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
+`FIXTURE_CORPUS_STATE` pins the approved Checker Contract ID and Foundation Root plus one reviewed official admission. The inspection fixture exposes that admission's exact formal identities as structured canonical content, includes the complete accepted WRCI replay request, and publishes a separately digest-addressed Certification Manifest record. Search projects only native Claim, Proof, and Derived Object records from the inspection snapshot whose generation and Corpus Root exactly match the official head. A Realization therefore remains its native Claim. The non-native Certification Manifest stays exactly inspectable publication metadata but is excluded from formal discovery. Catalog `formal_object` bindings map back to the native `derived_object` search target; every other exact catalog kind is preserved. The fixture imports only reviewed identities, certification, and checkpoints; it does not reproduce a canonical encoder or Corpus Root calculation. The separate fixture catalog holds only immutable Name Binding history and its mutable head. The kernel manifest and Required Checker artifact digests remain fixture identities rather than a platform kernel adoption. The Semantic Root is endorsed only for the versioned `wrela-fixture-v1` test release through its retained Wrela declaration; that is distinct from production deployment or official corpus hosting. Runtime fixture use performs no Corpus Admission, official corpus mutation, network call, hosted read, or local kernel-store operation.
 
 The status and inspection operations use the deterministic formal fixture. The
 separate catalog fixture holds immutable Name Binding history behind a mutable

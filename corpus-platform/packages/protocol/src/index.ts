@@ -8,15 +8,35 @@ export const CORE_DIAGNOSTIC_CODES = [
   "operation_failed",
 ] as const;
 
+export const COMPATIBILITY_DIAGNOSTIC_CODES = [
+  "invalid_write_preconditions",
+  "checker_contract_mismatch",
+  "foundation_root_mismatch",
+  "semantic_root_manifest_version_mismatch",
+  "semantic_root_mismatch",
+  "search_overlay_schema_mismatch",
+] as const;
+
 export { isJsonRecord } from "./json.ts";
 
 export type AuthoringProtocolVersion = typeof AUTHORING_PROTOCOL_VERSION;
 export type CoreDiagnosticCode = (typeof CORE_DIAGNOSTIC_CODES)[number];
+export type CompatibilityDiagnosticCode =
+  (typeof COMPATIBILITY_DIAGNOSTIC_CODES)[number];
 
 export interface OperationRequest {
   readonly authoringProtocolVersion: string;
   readonly operation: string;
+  readonly writePreconditions?: WritePreconditions;
   readonly input: unknown;
+}
+
+export interface WritePreconditions {
+  readonly checkerContractId: string;
+  readonly foundationRoot: string;
+  readonly semanticRootManifestVersion: string;
+  readonly semanticRoot: string;
+  readonly searchOverlaySchema?: string;
 }
 
 export interface SuccessOutcome {

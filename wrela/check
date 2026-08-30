@@ -3,3 +3,4 @@ set -eu
 
 module=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 test -f "$module/README.md"
+python3 "$module/tests/release-declarations.py"

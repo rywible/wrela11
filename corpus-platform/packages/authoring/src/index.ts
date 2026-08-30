@@ -1,11 +1,14 @@
 export {
   AUTHORING_PROTOCOL_VERSION,
+  COMPATIBILITY_DIAGNOSTIC_CODES,
   CORE_DIAGNOSTIC_CODES,
+  type CompatibilityDiagnosticCode,
   type CoreDiagnosticCode,
   type DiagnosticEnvelope,
   type OperationEnvelope,
   type OperationRequest,
   type SuccessEnvelope,
+  type WritePreconditions,
 } from "../../protocol/src/index.ts";
 export {
   createOperationService,
@@ -42,9 +45,20 @@ export {
   type RequestedNameBinding,
 } from "./catalog.ts";
 export {
+  checkWriteCompatibility,
+  traceCompatibility,
+  type CompatibilityTrace,
+  type WriteCompatibilityFailure,
+  type WriteCompatibilityRequirement,
+} from "./compatibility.ts";
+export {
+  type CompatibilitySelections,
   type CorpusCompatibility,
   type CorpusState,
+  type ImmutableCompatibilitySelector,
   type KernelReleaseIdentity,
+  type SemanticRootContext,
+  type WrelaReleaseEndorsement,
 } from "./state.ts";
 export {
   OfficialHeadConflictError,

@@ -1,6 +1,7 @@
 import {
   AUTHORING_PROTOCOL_VERSION,
   isJsonRecord,
+  type CompatibilityDiagnosticCode,
   type CoreDiagnosticCode,
   type DiagnosticEnvelope,
   type OperationEnvelope,
@@ -8,6 +9,11 @@ import {
   type SuccessEnvelope,
 } from "../../protocol/src/index.ts";
 
+import {
+  checkWriteCompatibility,
+  traceCompatibility,
+  type WriteCompatibilityRequirement,
+} from "./compatibility.ts";
 import type { CorpusState } from "./state.ts";
 import type { CorpusOperationDependencies } from "./catalog.ts";
 
@@ -57,12 +63,14 @@ export interface OperationDescriptor {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly writeCompatibility?: WriteCompatibilityRequirement;
 }
 
 export interface OperationDefinition<Input = unknown, Result = unknown> {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly writeCompatibility?: WriteCompatibilityRequirement;
   readonly accepts: (input: unknown) => input is Input;
   readonly execute: (
     input: Input,
@@ -102,7 +110,7 @@ const DEFAULT_CORE_REQUEST_CONTEXT: OperationRequestContext = Object.freeze({
 function diagnostic(
   state: CorpusState,
   operation: string | null,
-  code: CoreDiagnosticCode,
+  code: CoreDiagnosticCode | CompatibilityDiagnosticCode,
   stage: string,
   path: readonly (string | number)[],
   explanation: string,
@@ -136,6 +144,8 @@ export function createOperationService(
   dependencies: CorpusOperationDependencies = UNAVAILABLE_OPERATION_DEPENDENCIES,
   resources: OperationResources = {},
 ): CorpusOperations {
+  traceCompatibility(state);
+
   // The discovered contribution set is heterogeneous. Each contribution keeps
   // its input guard beside the typed executor and is erased only here.
   const operations = new Map<string, OperationDefinition<any, any>>();
@@ -158,6 +168,9 @@ export function createOperationService(
         name: definition.name,
         description: definition.description,
         inputSchema: definition.inputSchema,
+        ...(definition.writeCompatibility === undefined
+          ? {}
+          : { writeCompatibility: definition.writeCompatibility }),
       });
     }),
   );
@@ -226,6 +239,28 @@ export function createOperationService(
             actual: operation,
           },
         );
+      }
+
+      if (definition.writeCompatibility !== undefined) {
+        const compatibilityFailure = checkWriteCompatibility(
+          state,
+          definition.writeCompatibility,
+          request.writePreconditions,
+        );
+        if (compatibilityFailure !== null) {
+          return diagnostic(
+            state,
+            operation,
+            compatibilityFailure.code,
+            "compatibility_validation",
+            compatibilityFailure.path,
+            compatibilityFailure.explanation,
+            {
+              expected: compatibilityFailure.expected,
+              actual: compatibilityFailure.actual,
+            },
+          );
+        }
       }
 
       if (!("input" in request)) {

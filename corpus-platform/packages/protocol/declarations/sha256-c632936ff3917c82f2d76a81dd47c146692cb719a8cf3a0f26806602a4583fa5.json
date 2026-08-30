@@ -1,0 +1,7 @@
+{
+  "kind": "authoring-protocol",
+  "version": "1.0",
+  "major": 1,
+  "compatibleChanges": ["additive_fields"],
+  "breakingChangesRequireNewMajor": true
+}

@@ -1,4 +1,8 @@
 import type { OperationDefinition } from "../operation.ts";
+import {
+  traceCompatibility,
+  type CompatibilityTrace,
+} from "../compatibility.ts";
 import type {
   CorpusCompatibility,
   KernelReleaseIdentity,
@@ -8,6 +12,7 @@ export type CorpusStatusInput = Record<string, never>;
 
 export interface CorpusStatusResult {
   readonly compatibility: CorpusCompatibility;
+  readonly compatibilityTrace: CompatibilityTrace;
   readonly kernelRelease: KernelReleaseIdentity;
   readonly foundationRoot: string;
   readonly pinnedSemanticRoot: string;
@@ -44,6 +49,7 @@ export const operation: OperationDefinition<
       kind: "success",
       result: {
         compatibility: context.state.compatibility,
+        compatibilityTrace: traceCompatibility(context.state),
         kernelRelease: context.state.kernelRelease,
         foundationRoot: context.state.foundationRoot,
         pinnedSemanticRoot: context.state.pinnedSemanticRoot,

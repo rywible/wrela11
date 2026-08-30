@@ -67,6 +67,28 @@ export const FIXTURE_CORPUS_STATE = deepFreeze({
       schema: "1",
     },
   },
+  compatibilitySelections: {
+    checkerContract: {
+      kind: "kernel_release_manifest",
+      identity:
+        "sha256:bea3e0392974f0df47600665c612f30df88830ffcbdd2d0589b87f80bce969a1",
+    },
+    authoringProtocol: {
+      kind: "authoring_protocol_declaration",
+      identity:
+        "sha256:c632936ff3917c82f2d76a81dd47c146692cb719a8cf3a0f26806602a4583fa5",
+    },
+    semanticRootManifest: {
+      kind: "wrela_release_declaration",
+      identity:
+        "sha256:7cd16be144cf7ee23e69df20eef6646517f25d9cb3152ee9e162ace1737cc15e",
+    },
+    searchOverlay: {
+      kind: "search_overlay_schema_declaration",
+      identity:
+        "sha256:1e932debcc9f227e92efa4c280a150d0f8d9548cdd1276ff906b845862439113",
+    },
+  },
   kernelRelease: {
     version: "kernel-fixture-v1",
     manifestDigest:
@@ -87,6 +109,21 @@ export const FIXTURE_CORPUS_STATE = deepFreeze({
     "522b9bd8f0461e1db27dfa301c299628676893e67afe9615b38275ceb16cd17e",
   pinnedSemanticRoot:
     "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93",
+  semanticRootContext: {
+    availability: "hosted",
+    endorsement: {
+      status: "endorsed",
+      wrelaVersion: "wrela-fixture-v1",
+      semanticRoot:
+        "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93",
+      semanticRootManifestVersion: "1",
+      releaseDeclaration: {
+        kind: "wrela_release_declaration",
+        identity:
+          "sha256:7cd16be144cf7ee23e69df20eef6646517f25d9cb3152ee9e162ace1737cc15e",
+      },
+    },
+  },
   officialCorpus: {
     root: FIXTURE_CORPUS_ROOT,
     headGeneration: 1,

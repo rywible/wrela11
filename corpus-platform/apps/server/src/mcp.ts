@@ -44,6 +44,7 @@ export async function invokeLiteralMcpTool(
     ? {
         authoringProtocolVersion: input.authoringProtocolVersion,
         operation: toolName,
+        writePreconditions: input.writePreconditions,
         input: input.input,
       }
     : input;
@@ -67,22 +68,61 @@ export function createLiteralMcpTools(
   operations: CorpusOperations,
   options: LiteralMcpAdapterOptions = {},
 ): readonly LiteralMcpTool[] {
-  return operations.list().map((descriptor) => ({
-    name: descriptor.name,
-    description: descriptor.description,
-    inputSchema: {
-      type: "object",
-      properties: {
-        authoringProtocolVersion: {
-          type: "string",
+  return operations.list().map((descriptor) => {
+    const writePreconditionFields = [
+      "checkerContractId",
+      "foundationRoot",
+      "semanticRootManifestVersion",
+      "semanticRoot",
+      ...(descriptor.writeCompatibility?.searchOverlaySchema === "required"
+        ? ["searchOverlaySchema"]
+        : []),
+    ];
+    const writePreconditions =
+      descriptor.writeCompatibility === undefined
+        ? {}
+        : {
+            writePreconditions: {
+              type: "object",
+              properties: Object.fromEntries(
+                writePreconditionFields.map((field) => [
+                  field,
+                  { type: "string" },
+                ]),
+              ),
+              required: writePreconditionFields,
+            },
+          };
+
+    return {
+      name: descriptor.name,
+      description: descriptor.description,
+      inputSchema: {
+        type: "object",
+        properties: {
+          authoringProtocolVersion: {
+            type: "string",
+          },
+          ...writePreconditions,
+          input: descriptor.inputSchema,
         },
-        input: descriptor.inputSchema,
+        required: [
+          "authoringProtocolVersion",
+          ...(descriptor.writeCompatibility === undefined
+            ? []
+            : ["writePreconditions"]),
+          "input",
+        ],
+        additionalProperties: false,
       },
-      required: ["authoringProtocolVersion", "input"],
-      additionalProperties: false,
-    },
-    async invoke(input: unknown): Promise<LiteralMcpToolResult> {
-      return invokeLiteralMcpTool(operations, descriptor.name, input, options);
-    },
-  }));
+      async invoke(input: unknown): Promise<LiteralMcpToolResult> {
+        return invokeLiteralMcpTool(
+          operations,
+          descriptor.name,
+          input,
+          options,
+        );
+      },
+    };
+  });
 }

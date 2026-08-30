@@ -1,4 +1,17 @@
 {
   "version": 1,
-  "dependencies": []
+  "dependencies": [
+    {
+      "from": "integration",
+      "to": "corpus-platform",
+      "scope": "release-gate",
+      "surface": "public"
+    },
+    {
+      "from": "integration",
+      "to": "wrela",
+      "scope": "release-gate",
+      "surface": "public"
+    }
+  ]
 }

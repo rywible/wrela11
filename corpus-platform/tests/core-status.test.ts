@@ -15,8 +15,13 @@ test("core library reports the deterministic corpus status", async () => {
     operation: "corpus_status",
     input: {},
   });
+  assert.ok("result" in response);
+  const {
+    compatibilityTrace: _additiveCompatibilityTrace,
+    ...legacyResult
+  } = response.result as Record<string, unknown>;
 
-  assert.deepEqual(response, {
+  assert.deepEqual({ ...response, result: legacyResult }, {
     authoringProtocolVersion: "1.0",
     operation: "corpus_status",
     outcome: {

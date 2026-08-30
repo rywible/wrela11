@@ -29,11 +29,53 @@ export interface CorpusCompatibility {
   };
 }
 
+export type CompatibilitySelectorKind =
+  | "kernel_release_manifest"
+  | "authoring_protocol_declaration"
+  | "semantic_root_manifest"
+  | "wrela_release_declaration"
+  | "search_overlay_schema_declaration";
+
+export interface ImmutableCompatibilitySelector<
+  Kind extends CompatibilitySelectorKind = CompatibilitySelectorKind,
+> {
+  readonly kind: Kind;
+  readonly identity: string;
+}
+
+export interface CompatibilitySelections {
+  readonly checkerContract: ImmutableCompatibilitySelector<"kernel_release_manifest">;
+  readonly authoringProtocol: ImmutableCompatibilitySelector<"authoring_protocol_declaration">;
+  readonly semanticRootManifest: ImmutableCompatibilitySelector<
+    "semantic_root_manifest" | "wrela_release_declaration"
+  >;
+  readonly searchOverlay: ImmutableCompatibilitySelector<"search_overlay_schema_declaration">;
+}
+
+export interface WrelaReleaseEndorsement {
+  readonly status: "endorsed";
+  readonly wrelaVersion: string;
+  readonly semanticRoot: string;
+  readonly semanticRootManifestVersion: string;
+  readonly releaseDeclaration: ImmutableCompatibilitySelector<"wrela_release_declaration">;
+}
+
+export interface UnendorsedSemanticRoot {
+  readonly status: "not_endorsed";
+}
+
+export interface SemanticRootContext {
+  readonly availability: "constructible" | "hosted";
+  readonly endorsement: WrelaReleaseEndorsement | UnendorsedSemanticRoot;
+}
+
 export interface CorpusState {
   readonly compatibility: CorpusCompatibility;
+  readonly compatibilitySelections: CompatibilitySelections;
   readonly kernelRelease: KernelReleaseIdentity;
   readonly foundationRoot: string;
   readonly pinnedSemanticRoot: string;
+  readonly semanticRootContext: SemanticRootContext;
   readonly officialCorpus: {
     readonly root: string;
     readonly headGeneration: number;

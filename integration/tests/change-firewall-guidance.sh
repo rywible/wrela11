@@ -35,7 +35,10 @@ actual=$(
     --repository "$repo" \
     --dependencies "$repo/policy/dependencies.json"
 )
-[ "$actual" = 'result allowed' ] || {
+expected='dependency allowed edge=integration->corpus-platform scope=release-gate surface=public
+dependency allowed edge=integration->wrela scope=release-gate surface=public
+result allowed'
+[ "$actual" = "$expected" ] || {
   printf '%s\n' 'repository dependency policy is not clean' >&2
   printf '%s\n' "$actual" >&2
   exit 1

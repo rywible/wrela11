@@ -152,6 +152,10 @@ function traverse(
     if (current === undefined) {
       break;
     }
+    if (work >= input.bounds.maxWork) {
+      reasons.add("max_work");
+      break;
+    }
     const candidates =
       snapshot.graphIndex[input.direction][corpusReferenceKey(current)] ?? [];
 

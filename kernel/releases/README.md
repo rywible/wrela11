@@ -4,4 +4,4 @@ Each bundle lives only at `VERSION/BUNDLE_SHA256`. Consumers must supply both id
 
 Published releases:
 
-- `kernel-v1.0.0` — `sha256:217dead4b4c7465bd24fdc50b8ba821ba03093b890f8ea5de4e6ea297d593d04`
+- `kernel-v1.0.0` — `sha256:b9dbbdb853f9168bd4377f45ade39609cfbe89f0a9604936c637bfaf40d1faf1`

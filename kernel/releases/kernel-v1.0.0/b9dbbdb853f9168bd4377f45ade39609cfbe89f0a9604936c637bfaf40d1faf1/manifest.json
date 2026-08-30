@@ -45,8 +45,8 @@
     {
       "mode": "0644",
       "path": "README.md",
-      "sha256": "cbd659d97da4c9dad272dfc8dc2d61eeb7ae38987457e431cb689ff876587d62",
-      "size": 2556
+      "sha256": "c7e8baeeb86139324ed3d4778866a0da3278b0b94fd261e1debcd23fcf532d17",
+      "size": 2761
     },
     {
       "mode": "0755",
@@ -289,12 +289,6 @@
       "size": 43268
     },
     {
-      "mode": "0644",
-      "path": "publication-evidence.json",
-      "sha256": "f2d814362918408b3d7e0082f51edd8a469c54155ea9bb3654389683ae7de019",
-      "size": 1022
-    },
-    {
       "mode": "0755",
       "path": "replay",
       "sha256": "c30b29df2aa346e257ad4a1a5f18310b887e9201a0ba666c145b2083a55d15bb",
@@ -321,12 +315,11 @@
     {
       "mode": "0755",
       "path": "verify-release",
-      "sha256": "60273346332cee3413f84195ce0c4087a4ead83c0df15e23f07a1c0cf744b254",
-      "size": 22491
+      "sha256": "4ad67e31a9ef44f253bab5191f6c8afd6d3857427966e8584170bdd1e01d2203",
+      "size": 20583
     }
   ],
   "public_process_boundary": "README.md",
-  "publication_evidence": "publication-evidence.json",
   "release_version": "kernel-v1.0.0",
   "schema": "wrela-kernel-release/v1",
   "source_revision": "1d0c19d568ec77d0dd3bbd27c05b9ec95d04a70b",

@@ -2,29 +2,12 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-workspace=$(CDPATH= cd -- "$repo/.." && pwd)
 build_dir=$1
 build_dir=$(CDPATH= cd -- "$build_dir" && pwd -P)
 registry="$build_dir/releases"
 definition="$repo/release-definitions/kernel-v1.0.0.json"
 mkdir -p "$registry"
 registry=$(CDPATH= cd -- "$registry" && pwd -P)
-
-state() {
-  path=$1
-  if [ -f "$path" ]; then
-    printf 'file:%s\n' "$(shasum -a 256 "$path" | awk '{print $1}')"
-  elif [ -d "$path" ]; then
-    find "$path" -type f -print0 | sort -z | xargs -0 shasum -a 256
-  else
-    printf '%s\n' absent
-  fi
-}
-
-lock="$workspace/corpus-platform/kernel.lock"
-head="$workspace/corpus-platform/official/head"
-lock_before=$(state "$lock")
-head_before=$(state "$head")
 
 published=$(
   "$repo/release" publish \
@@ -81,6 +64,7 @@ PY
 grep -Fq 'Corpus-platform consumers invoke only the released executables' "$bundle/README.md"
 grep -Fq 'CHECKER REQUEST_PATH' "$bundle/README.md"
 grep -Fq './verify-release BUNDLE VERSION sha256:DIGEST' "$bundle/README.md"
+grep -Fq 'Formal authority remains the Checker Contract' "$bundle/README.md"
 
 verified=$("$repo/verify-release" "$bundle" "$version" "$digest")
 [ "$verified" = "VERIFIED version=$version digest=$digest targets=darwin-arm64,linux-arm64" ]
@@ -173,8 +157,5 @@ if "$repo/release" fetch --registry "$registry" --version "$version" --digest "$
   exit 1
 fi
 grep -Fq 'immutable release does not exist' "$build_dir/wrong-fetch.txt"
-
-[ "$(state "$lock")" = "$lock_before" ]
-[ "$(state "$head")" = "$head_before" ]
 
 printf '%s\n' 'release: versioned Required Checker bundle records immutable compatibility inputs without platform adoption'

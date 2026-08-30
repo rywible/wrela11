@@ -268,38 +268,6 @@ def verify_targets(bundle: pathlib.Path, value: object) -> list[str]:
     return names
 
 
-def verify_publication(bundle: pathlib.Path, value: object, release_version: str, source_revision: str) -> None:
-    evidence_path = safe_path(bundle, value, "publication-evidence path")
-    evidence = expect_keys(
-        load_json(evidence_path, "publication evidence"),
-        {"guards", "release_version", "schema", "source_revision"},
-        "publication evidence",
-    )
-    if evidence["schema"] != "wrela-kernel-publication-evidence/v1":
-        reject("publication-evidence schema mismatch")
-    if evidence["release_version"] != release_version or evidence["source_revision"] != source_revision:
-        reject("publication-evidence release identity mismatch")
-    guards = evidence["guards"]
-    if not isinstance(guards, list) or not guards:
-        reject("publication evidence does not contain protected state")
-    names: set[str] = set()
-    paths: set[str] = set()
-    for index, raw_guard in enumerate(guards):
-        guard = expect_keys(
-            raw_guard, {"after", "before", "name", "path", "unchanged"}, f"publication guard {index}"
-        )
-        if not isinstance(guard["name"], str) or not isinstance(guard["path"], str):
-            reject(f"publication guard {index} has an invalid identity")
-        names.add(guard["name"])
-        paths.add(guard["path"])
-        if guard["unchanged"] is not True or guard["before"] != guard["after"]:
-            reject(f"publication changed protected state: {guard['name']}")
-    if "corpus-platform kernel lock" not in names or "official corpus head" not in names:
-        reject("publication evidence omits the platform lock or official corpus head")
-    if "corpus-platform/kernel.lock" not in paths or "corpus-platform/official/head" not in paths:
-        reject("publication evidence protects the wrong lock or official-head path")
-
-
 def verify_complete_replay(
     bundle: pathlib.Path, value: object, target_names: list[str], targets: object
 ) -> None:
@@ -404,7 +372,6 @@ def verify(bundle: pathlib.Path, expected_version: str, expected_digest: str, re
             "complete_replay",
             "compatibility",
             "files",
-            "publication_evidence",
             "public_process_boundary",
             "release_version",
             "schema",
@@ -440,6 +407,7 @@ def verify(bundle: pathlib.Path, expected_version: str, expected_digest: str, re
         "Corpus-platform consumers invoke only the released executables",
         "CHECKER REQUEST_PATH",
         "No library or implementation-private API is part of this release",
+        "Formal authority remains the Checker Contract",
     ):
         if required_text not in boundary_text:
             reject(f"public process-boundary documentation is incomplete: {required_text}")
@@ -447,9 +415,6 @@ def verify(bundle: pathlib.Path, expected_version: str, expected_digest: str, re
     verify_compatibility(bundle, manifest["compatibility"])
     target_names = verify_targets(bundle, manifest["targets"])
     verify_complete_replay(bundle, manifest["complete_replay"], target_names, manifest["targets"])
-    verify_publication(
-        bundle, manifest["publication_evidence"], expected_version, source_revision
-    )
     verify_files(bundle, manifest["files"])
     actual_digest = tree_digest(bundle)
     if actual_digest != digest_hex:

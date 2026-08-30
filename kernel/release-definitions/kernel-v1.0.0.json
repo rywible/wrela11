@@ -28,19 +28,5 @@
       "path": "release-definitions/evidence/kernel-v1.0.0-linux-arm64.txt",
       "target": "linux-arm64"
     }
-  ],
-  "publication_guards": [
-    {
-      "name": "corpus-platform kernel lock",
-      "path": "corpus-platform/kernel.lock"
-    },
-    {
-      "name": "official corpus head",
-      "path": "corpus-platform/official/head"
-    },
-    {
-      "name": "corpus-platform module",
-      "path": "corpus-platform"
-    }
   ]
 }

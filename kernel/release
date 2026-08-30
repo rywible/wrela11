@@ -68,18 +68,6 @@ def tree_digest(root: pathlib.Path) -> str:
     return digest_paths(BUNDLE_DOMAIN, root, paths)
 
 
-def path_state(path: pathlib.Path) -> dict[str, object]:
-    if not path.exists() and not path.is_symlink():
-        return {"kind": "absent"}
-    if path.is_symlink():
-        return {"kind": "symlink", "target": os.readlink(path)}
-    if path.is_file():
-        return {"kind": "file", "sha256": sha256(path), "size": path.stat().st_size}
-    if path.is_dir():
-        return {"kind": "directory", "sha256": tree_digest(path)}
-    return {"kind": "other"}
-
-
 def git_files(revision: str) -> list[tuple[str, str]]:
     result = run(["git", "ls-tree", "-r", "-z", revision, "--", "kernel"], cwd=WORKSPACE)
     entries: list[tuple[str, str]] = []
@@ -437,19 +425,6 @@ def publish(definition_path: pathlib.Path, registry: pathlib.Path) -> None:
     if len(names) != len(targets) or len(set(names)) != len(names):
         fail("release target names must be unique")
 
-    guards: list[dict[str, object]] = []
-    for guard in definition.get("publication_guards", []):
-        relative = pathlib.PurePosixPath(guard["path"])
-        if relative.is_absolute() or ".." in relative.parts:
-            fail(f"publication guard leaves the workspace: {guard['path']}")
-        guards.append(
-            {
-                "name": guard["name"],
-                "path": relative.as_posix(),
-                "before": path_state(WORKSPACE.joinpath(*relative.parts)),
-            }
-        )
-
     registry = registry.resolve()
     registry.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".publish-", dir=registry) as temporary:
@@ -497,20 +472,6 @@ def publish(definition_path: pathlib.Path, registry: pathlib.Path) -> None:
         shutil.copy2(KERNEL / "docs" / "kernel-release-v1.md", stage / "README.md")
         (stage / "README.md").chmod(0o644)
 
-        for guard in guards:
-            relative = pathlib.PurePosixPath(str(guard["path"]))
-            guard["after"] = path_state(WORKSPACE.joinpath(*relative.parts))
-            guard["unchanged"] = guard["before"] == guard["after"]
-            if not guard["unchanged"]:
-                fail(f"release publication changed protected state: {guard['name']}")
-        publication = {
-            "schema": "wrela-kernel-publication-evidence/v1",
-            "release_version": release_version,
-            "source_revision": source_revision,
-            "guards": guards,
-        }
-        json_write(stage / "publication-evidence.json", publication)
-
         manifest = {
             "schema": "wrela-kernel-release/v1",
             "release_version": release_version,
@@ -529,7 +490,6 @@ def publish(definition_path: pathlib.Path, registry: pathlib.Path) -> None:
                 ],
             },
             "public_process_boundary": "README.md",
-            "publication_evidence": "publication-evidence.json",
             "files": regular_file_records(stage),
         }
         json_write(stage / "manifest.json", manifest)

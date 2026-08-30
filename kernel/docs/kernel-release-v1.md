@@ -1,6 +1,8 @@
 # Kernel release public boundary
 
-A Wrela kernel release is an immutable authority artifact. It contains two independently built Required Checker executables for each declared target, the exact Checker Contract and compatibility evidence, build identities, and complete replay evidence. It does not adopt itself into corpus-platform and does not move an official corpus head.
+A Wrela kernel release is an immutable formal-authority implementation artifact. It contains two independently built Required Checker executables for each declared target, the exact Checker Contract and compatibility evidence, build identities, and complete replay evidence. It does not adopt itself into corpus-platform and does not move an official corpus head.
+
+Formal authority remains the Checker Contract together with unanimous acceptance of the same canonical bytes by every Required Checker. No executable, bundle, manifest, or publisher grants formal status.
 
 ## Stable process boundary
 
@@ -25,4 +27,4 @@ Fetch by an explicit version and digest. There is no `latest` reference. From a 
 ./verify-release BUNDLE VERSION sha256:DIGEST --replay TARGET
 ```
 
-Verification checks the immutable bundle address, every recorded file and executable digest, source revision, toolchain evidence, Checker Contract and Foundation identities, protocol version, conformance vectors, and publication evidence. Replay runs the complete Checker Contract, cold/warm corpus replay, malformed-input, accepted-vector, rejected-vector, adversarial, and regression suites through the released executables without rebuilding them.
+Verification checks the immutable bundle address, every recorded file and executable digest, source revision, toolchain evidence, Checker Contract and Foundation identities, protocol version, and conformance vectors. Replay runs the complete Checker Contract, cold/warm corpus replay, malformed-input, accepted-vector, rejected-vector, adversarial, and regression suites through the released executables without rebuilding them.

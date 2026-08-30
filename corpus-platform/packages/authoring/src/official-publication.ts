@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import type { KernelReleaseIdentity } from "./state.ts";
 
 const OFFICIAL_HEAD_KEY = "official/head";
+const MAX_CHECKING_REQUEST_BYTES = 1_048_576;
+const MAX_JOURNAL_BYTES = 16_777_216;
 const EMPTY_CORPUS_ROOT =
   "sha256:0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -87,10 +89,19 @@ export type ImmutableArtifactKind =
   | "checker-view-go"
   | "commit-manifest";
 
+export type FormalRecordKind = "claim" | "derived-object" | "proof";
+
 export interface ImmutableArtifactReference {
   readonly kind: ImmutableArtifactKind;
-  readonly identity: string;
+  readonly storageDigest: string;
   readonly byteLength: number;
+}
+
+export interface CanonicalRecordReference
+  extends ImmutableArtifactReference {
+  readonly kind: "canonical-record";
+  readonly formalKind: FormalRecordKind;
+  readonly formalIdentity: string;
 }
 
 export interface PriorCommitManifest {
@@ -106,7 +117,7 @@ export interface CommitManifest extends OfficialPublicationMetadata {
   readonly corpusRoot: string;
   readonly leafCount: number;
   readonly artifacts: {
-    readonly canonicalRecords: readonly ImmutableArtifactReference[];
+    readonly canonicalRecords: readonly CanonicalRecordReference[];
     readonly journal: ImmutableArtifactReference;
     readonly compactState: ImmutableArtifactReference;
     readonly checkerViews: {
@@ -125,8 +136,10 @@ export interface OfficialHead extends OfficialPublicationMetadata {
   readonly artifacts: CommitManifest["artifacts"];
 }
 
-export interface ResolvedImmutableArtifact {
-  readonly reference: ImmutableArtifactReference;
+export interface ResolvedImmutableArtifact<
+  Reference extends ImmutableArtifactReference = ImmutableArtifactReference,
+> {
+  readonly reference: Reference;
   readonly bytes: Uint8Array;
 }
 
@@ -135,7 +148,9 @@ export interface OfficialCorpusSnapshot {
   readonly head: OfficialHead;
   readonly manifest: CommitManifest;
   readonly artifacts: {
-    readonly canonicalRecords: readonly ResolvedImmutableArtifact[];
+    readonly canonicalRecords: readonly ResolvedImmutableArtifact<
+      CanonicalRecordReference
+    >[];
     readonly journal: ResolvedImmutableArtifact;
     readonly compactState: ResolvedImmutableArtifact;
     readonly checkerViews: {
@@ -152,8 +167,14 @@ export interface GenesisPublicationInput extends OfficialPublicationMetadata {
   };
 }
 
+export interface CanonicalRecordInput {
+  readonly formalKind: FormalRecordKind;
+  readonly formalIdentity: string;
+  readonly bytes: Uint8Array;
+}
+
 export interface NextPublicationInput {
-  readonly canonicalRecords?: readonly Uint8Array[];
+  readonly canonicalRecords?: readonly CanonicalRecordInput[];
   readonly journal: Uint8Array;
   readonly compactState: Uint8Array;
   readonly checkerViews: {
@@ -303,19 +324,56 @@ const ARTIFACT_KINDS = new Set<ImmutableArtifactKind>([
   "checker-view-go",
   "commit-manifest",
 ]);
+const FORMAL_RECORD_KINDS = new Set<FormalRecordKind>([
+  "claim",
+  "derived-object",
+  "proof",
+]);
 
 function isArtifactReference(
   value: unknown,
   expectedKind?: ImmutableArtifactKind,
 ): value is ImmutableArtifactReference {
+  if (
+    !isRecord(value) ||
+    typeof value.kind !== "string" ||
+    !ARTIFACT_KINDS.has(value.kind as ImmutableArtifactKind) ||
+    (expectedKind !== undefined && value.kind !== expectedKind) ||
+    !isDigestIdentity(value.storageDigest) ||
+    !isSafeCount(value.byteLength) ||
+    (value.kind === "journal" &&
+      (value.byteLength < 15 || value.byteLength > MAX_JOURNAL_BYTES)) ||
+    (value.kind === "compact-state" &&
+      (value.byteLength < 53 || value.byteLength > 2_165))
+  ) {
+    return false;
+  }
+  if (value.kind === "canonical-record") {
+    return (
+      hasExactKeys(value, [
+        "kind",
+        "formalKind",
+        "formalIdentity",
+        "storageDigest",
+        "byteLength",
+      ]) &&
+      typeof value.formalKind === "string" &&
+      FORMAL_RECORD_KINDS.has(value.formalKind as FormalRecordKind) &&
+      isHexIdentity(value.formalIdentity)
+    );
+  }
+  return hasExactKeys(value, ["kind", "storageDigest", "byteLength"]);
+}
+
+function isCanonicalRecordReference(
+  value: unknown,
+): value is CanonicalRecordReference {
   return (
+    isArtifactReference(value, "canonical-record") &&
     isRecord(value) &&
-    hasExactKeys(value, ["kind", "identity", "byteLength"]) &&
-    typeof value.kind === "string" &&
-    ARTIFACT_KINDS.has(value.kind as ImmutableArtifactKind) &&
-    (expectedKind === undefined || value.kind === expectedKind) &&
-    isDigestIdentity(value.identity) &&
-    isSafeCount(value.byteLength)
+    typeof value.formalKind === "string" &&
+    FORMAL_RECORD_KINDS.has(value.formalKind as FormalRecordKind) &&
+    isHexIdentity(value.formalIdentity)
   );
 }
 
@@ -329,9 +387,7 @@ function isManifestArtifacts(value: unknown): value is CommitManifest["artifacts
       "checkerViews",
     ]) ||
     !Array.isArray(value.canonicalRecords) ||
-    !value.canonicalRecords.every((item) =>
-      isArtifactReference(item, "canonical-record"),
-    ) ||
+    !value.canonicalRecords.every(isCanonicalRecordReference) ||
     !isArtifactReference(value.journal, "journal") ||
     !isArtifactReference(value.compactState, "compact-state") ||
     !isRecord(value.checkerViews) ||
@@ -434,8 +490,27 @@ function parseCommitManifest(bytes: Uint8Array): CommitManifest {
   };
 }
 
-function identity(bytes: Uint8Array): string {
+function storageDigest(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+// These public Checker Contract preimages bind opaque canonical bytes to their
+// native identities. This repository neither encodes nor parses formal records.
+function calculateFormalIdentity(
+  kind: FormalRecordKind,
+  bytes: Uint8Array,
+): string {
+  const domain =
+    kind === "claim"
+      ? "WRELA-CLAIM-ID-V1"
+      : kind === "proof"
+        ? "WRELA-PROOF-ID-V1"
+        : "WRELA-FORMAL-OBJECT-ID-V1";
+  return createHash("sha256")
+    .update(Buffer.from(domain, "ascii"))
+    .update(Uint8Array.of(0))
+    .update(bytes)
+    .digest("hex");
 }
 
 function sha256(...parts: readonly Uint8Array[]): Buffer {
@@ -563,11 +638,15 @@ function readJournal(bytes: Uint8Array): {
   const encoded = Buffer.from(bytes);
   if (
     encoded.byteLength < 15 ||
+    encoded.byteLength > MAX_JOURNAL_BYTES ||
     !exactPrefix(encoded, [0x57, 0x52, 0x41, 0x4a, 0x00, 0x01, 0x01])
   ) {
     throw new OfficialPublicationIntegrityError("invalid_artifact");
   }
   const leafCount = safeU64(encoded, 7);
+  if (leafCount > Math.floor((encoded.byteLength - 15) / 68)) {
+    throw new OfficialPublicationIntegrityError("invalid_artifact");
+  }
   const frontier = new Map<number, Buffer>();
   let offset = 15;
   for (let ordinal = 0; ordinal < leafCount; ordinal += 1) {
@@ -578,7 +657,10 @@ function readJournal(bytes: Uint8Array): {
     const proof = encoded.subarray(offset + 32, offset + 64);
     const requestLength = encoded.readUInt32BE(offset + 64);
     offset += 68;
-    if (offset + requestLength > encoded.byteLength) {
+    if (
+      requestLength > MAX_CHECKING_REQUEST_BYTES ||
+      offset + requestLength > encoded.byteLength
+    ) {
       throw new OfficialPublicationIntegrityError("invalid_artifact");
     }
     const request = encoded.subarray(offset, offset + requestLength);
@@ -690,7 +772,7 @@ function metadataMatches(
 }
 
 function immutableKey(reference: ImmutableArtifactReference): string {
-  return `immutable/${reference.identity.slice("sha256:".length)}`;
+  return `immutable/${reference.storageDigest.slice("sha256:".length)}`;
 }
 
 function reference(
@@ -699,7 +781,7 @@ function reference(
 ): ImmutableArtifactReference {
   return {
     kind,
-    identity: identity(bytes),
+    storageDigest: storageDigest(bytes),
     byteLength: bytes.byteLength,
   };
 }
@@ -724,21 +806,59 @@ async function putImmutable(
   return artifact;
 }
 
-async function resolveImmutable(
+async function putCanonicalRecord(
   store: ConditionalObjectStore,
-  artifact: ImmutableArtifactReference,
-): Promise<ResolvedImmutableArtifact> {
+  input: CanonicalRecordInput,
+): Promise<CanonicalRecordReference> {
+  if (
+    !FORMAL_RECORD_KINDS.has(input.formalKind) ||
+    !isHexIdentity(input.formalIdentity) ||
+    calculateFormalIdentity(input.formalKind, input.bytes) !==
+      input.formalIdentity
+  ) {
+    throw new OfficialPublicationIntegrityError("invalid_artifact");
+  }
+  const stored = await putImmutable(store, "canonical-record", input.bytes);
+  return {
+    kind: "canonical-record",
+    formalKind: input.formalKind,
+    formalIdentity: input.formalIdentity,
+    storageDigest: stored.storageDigest,
+    byteLength: stored.byteLength,
+  };
+}
+
+async function resolveImmutable<
+  Reference extends ImmutableArtifactReference,
+>(
+  store: ConditionalObjectStore,
+  artifact: Reference,
+): Promise<ResolvedImmutableArtifact<Reference>> {
   const stored = await store.getObject(immutableKey(artifact));
   if (stored === null) {
     throw new OfficialPublicationIntegrityError("invalid_artifact");
   }
   if (
     stored.bytes.byteLength !== artifact.byteLength ||
-    identity(stored.bytes) !== artifact.identity
+    storageDigest(stored.bytes) !== artifact.storageDigest
   ) {
     throw new OfficialPublicationIntegrityError("digest_mismatch");
   }
   return { reference: artifact, bytes: stored.bytes };
+}
+
+async function resolveCanonicalRecord(
+  store: ConditionalObjectStore,
+  artifact: CanonicalRecordReference,
+): Promise<ResolvedImmutableArtifact<CanonicalRecordReference>> {
+  const resolved = await resolveImmutable(store, artifact);
+  if (
+    calculateFormalIdentity(artifact.formalKind, resolved.bytes) !==
+    artifact.formalIdentity
+  ) {
+    throw new OfficialPublicationIntegrityError("invalid_artifact");
+  }
+  return resolved;
 }
 
 export function createOfficialCorpusRepository(
@@ -797,7 +917,7 @@ export function createOfficialCorpusRepository(
         resolveImmutable(store, manifest.artifacts.checkerViews.rust),
         resolveImmutable(store, manifest.artifacts.checkerViews.go),
         ...manifest.artifacts.canonicalRecords.map((artifact) =>
-          resolveImmutable(store, artifact),
+          resolveCanonicalRecord(store, artifact),
         ),
       ]);
     const corpus = validateCorpusArtifacts(journal.bytes, compactState.bytes);
@@ -935,15 +1055,15 @@ export function createOfficialCorpusRepository(
     }
     validateJournalExtension(prior.artifacts.journal.bytes, input.journal);
     const corpus = validateCorpusArtifacts(input.journal, input.compactState);
-    const canonicalRecordBytes = input.canonicalRecords ?? [];
+    const canonicalRecordInputs = input.canonicalRecords ?? [];
     const [journal, compactState, rustView, goView, ...canonicalRecords] =
       await Promise.all([
         putImmutable(store, "journal", input.journal),
         putImmutable(store, "compact-state", input.compactState),
         putImmutable(store, "checker-view-rust", input.checkerViews.rust),
         putImmutable(store, "checker-view-go", input.checkerViews.go),
-        ...canonicalRecordBytes.map((bytes) =>
-          putImmutable(store, "canonical-record", bytes),
+        ...canonicalRecordInputs.map((record) =>
+          putCanonicalRecord(store, record),
         ),
       ]);
     const artifacts: CommitManifest["artifacts"] = {
@@ -988,7 +1108,8 @@ export function createOfficialCorpusRepository(
     expectedPrior: OfficialCorpusSnapshot,
   ): Promise<OfficialCorpusSnapshot> {
     const descriptorManifest = parseCommitManifest(jsonBytes(staged.manifest));
-    const parsedHead = parseOfficialHead(jsonBytes(staged.head));
+    const encodedHead = jsonBytes(staged.head);
+    const parsedHead = parseOfficialHead(encodedHead);
     const candidate = await resolveHead(
       parsedHead,
       expectedPrior.etag,
@@ -1014,10 +1135,24 @@ export function createOfficialCorpusRepository(
     ) {
       throw new OfficialPublicationIntegrityError("invalid_artifact");
     }
+    const observedPrior = await store.getObject(OFFICIAL_HEAD_KEY);
+    if (
+      observedPrior !== null &&
+      bytesEqual(observedPrior.bytes, encodedHead)
+    ) {
+      return { ...candidate, etag: observedPrior.etag };
+    }
+    if (
+      observedPrior === null ||
+      observedPrior.etag !== expectedPrior.etag ||
+      !bytesEqual(observedPrior.bytes, jsonBytes(expectedPrior.head))
+    ) {
+      throw new OfficialHeadConflictError();
+    }
     try {
       const published = await store.putObject(
         OFFICIAL_HEAD_KEY,
-        jsonBytes(parsedHead),
+        encodedHead,
         {
           kind: "etag",
           etag: expectedPrior.etag,
@@ -1026,6 +1161,10 @@ export function createOfficialCorpusRepository(
       return { ...candidate, etag: published.etag };
     } catch (error) {
       if (error instanceof ObjectStorePreconditionFailed) {
+        const committed = await store.getObject(OFFICIAL_HEAD_KEY);
+        if (committed !== null && bytesEqual(committed.bytes, encodedHead)) {
+          return { ...candidate, etag: committed.etag };
+        }
         throw new OfficialHeadConflictError();
       }
       throw error;

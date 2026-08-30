@@ -89,7 +89,7 @@ export function createTigrisObjectStore(
           etag: result.ETag,
         };
       } catch (error) {
-        if (isStatus(error, 404) || isNamed(error, "NoSuchKey", "NotFound")) {
+        if (isNamed(error, "NoSuchKey", "NotFound")) {
           return null;
         }
         if (error instanceof TigrisObjectStoreError) {

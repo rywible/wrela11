@@ -9,6 +9,7 @@ import {
 } from "@wrela/corpus-platform";
 import {
   TigrisConfigurationError,
+  TigrisObjectStoreError,
   createTigrisOfficialCorpusRepository,
   createTigrisObjectStore,
   createTigrisObjectStoreFromEnvironment,
@@ -87,6 +88,21 @@ async function startLocalS3Fixture(context: {
   return `http://127.0.0.1:${address.port}`;
 }
 
+async function startFailingS3Fixture(
+  context: { readonly after: (callback: () => void) => void },
+  status: number,
+  code: string,
+): Promise<string> {
+  const server = createServer((_request, response) => {
+    writeS3Error(response, status, code);
+  });
+  server.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  context.after(() => server.close());
+  const address = server.address() as AddressInfo;
+  return `http://127.0.0.1:${address.port}`;
+}
+
 test("Tigris object reads and conditional writes preserve the observed ETag", async (context) => {
   const endpoint = await startLocalS3Fixture(context);
   const store = createTigrisObjectStore({
@@ -137,6 +153,25 @@ test("Tigris object reads and conditional writes preserve the observed ETag", as
     bytes: new TextEncoder().encode("generation-1"),
     etag: replaced.etag,
   });
+});
+
+test("a missing Tigris bucket is not reported as a missing object", async (context) => {
+  const endpoint = await startFailingS3Fixture(context, 404, "NoSuchBucket");
+  const store = createTigrisObjectStore({
+    bucket: "missing-fixture-bucket",
+    endpoint,
+    region: "auto",
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: "local-fixture-access-key",
+      secretAccessKey: "local-fixture-secret-key",
+    },
+  });
+
+  await assert.rejects(
+    store.getObject("official/head"),
+    TigrisObjectStoreError,
+  );
 });
 
 test("incomplete managed-secret configuration fails without exposing credential values", () => {

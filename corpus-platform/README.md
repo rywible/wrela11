@@ -79,7 +79,11 @@ It stores canonical records, Acceptance Journal generations, compact Certified
 Corpus State, Required Checker view artifacts, and commit manifests as
 SHA-256-addressed immutable objects. Repeating an immutable write uses
 `If-None-Match: *`, verifies the already-stored bytes on a collision, and keeps
-the same content identity.
+the same storage digest. Canonical-record references separately retain the
+formal record kind, the Checker Contract's exact native identity, and the raw
+storage digest. The repository verifies the public domain-separated identity
+hash over the caller-supplied opaque bytes; it does not parse or encode
+canonical records and does not perform Corpus Admission.
 
 `initializeGenesis` installs generation zero idempotently from the Checker
 Contract's exact empty `WRAJ` and `WRCS` worked vectors plus caller-supplied
@@ -89,16 +93,21 @@ reader must verify.
 
 `stageNextPublication` uploads every immutable object and its complete commit
 manifest without changing the official publication. `publishStaged` first
-re-reads and validates the complete staged snapshot, then replaces the one
-mutable official head with `If-Match` against the previously observed ETag. A
-lost compare-and-swap reports `OfficialHeadConflictError`; staged objects remain
-unreachable and readers continue to see the winning complete generation.
+re-reads and validates the complete staged snapshot, requires both the exact
+expected head bytes and its ETag to still be current, then replaces the one
+mutable official head with `If-Match`. A different winning head reports
+`OfficialHeadConflictError`. An exact staged head observed after an uncertain
+conditional-write response is an idempotent success.
 
 `readOfficialSnapshot` exposes no snapshot until it has verified the head and
-manifest schemas, every referenced SHA-256 identity and byte length, current and
-prior generation continuity, exact kernel-lock and Semantic Root metadata, and
-agreement between the canonical `WRAJ`, compact `WRCS`, leaf count, and Corpus
-Root. Object keys are private storage layout, not a public protocol surface.
+manifest schemas, every referenced SHA-256 storage digest and byte length,
+canonical-record kind and native identity, current and prior generation
+continuity, exact kernel-lock and Semantic Root metadata, and agreement between
+the canonical `WRAJ`, compact `WRCS`, leaf count, and Corpus Root. WRAJ parsing
+also enforces the Checker Contract's 16,777,216-byte journal limit,
+1,048,576-byte retained-request limit, and minimum-entry count feasibility
+before replay. Object keys are private storage layout, not a public protocol
+surface.
 
 The server-only `@wrela/corpus-platform/tigris` adapter uses the AWS S3 client
 against Tigris and preserves ETags for conditional writes. Fly-managed

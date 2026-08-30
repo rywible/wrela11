@@ -19,7 +19,7 @@ test("every graph traversal bound returns explicit truncation metadata", async (
       expected: {
         truncated: true,
         reasons: ["max_depth"],
-        observed: { depth: 1, nodes: 2, edges: 1, work: 1 },
+        observed: { depth: 1, nodes: 2, edges: 1, work: 2 },
       },
     },
     {

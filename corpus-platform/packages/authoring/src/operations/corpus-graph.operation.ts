@@ -1,12 +1,21 @@
 import { isJsonRecord } from "../../../protocol/src/index.ts";
 import {
   CORPUS_RECORD_KINDS,
-  type CorpusInspectionRecord,
+  type CorpusGraphEdge,
+  type CorpusGraphEdgeMeaning,
+  type CorpusGraphReference,
   type CorpusInspectionSnapshot,
   type CorpusRecordKind,
   type CorpusRecordReference,
 } from "../corpus-record.ts";
 import type { OperationDefinition } from "../operation.ts";
+import { immutableCopy } from "../immutable.ts";
+import { corpusReferenceKey } from "../inspection-index.ts";
+
+export type {
+  CorpusGraphEdge,
+  CorpusGraphEdgeMeaning,
+} from "../corpus-record.ts";
 
 export const CORPUS_GRAPH_LIMITS = {
   maxDepth: 16,
@@ -31,20 +40,9 @@ export interface CorpusGraphInput {
   readonly bounds: CorpusGraphBounds;
 }
 
-export type CorpusGraphEdgeMeaning =
-  | "declares_claim_dependency"
-  | "declares_derived_object_dependency"
-  | "proof_establishes_claim"
-  | "derived_object_certified_by_uniqueness_claim";
-
-export interface CorpusGraphEdge {
-  readonly source: CorpusRecordReference;
-  readonly target: CorpusRecordReference;
-  readonly meaning: CorpusGraphEdgeMeaning;
-  readonly contributesToSourceIdentity: boolean;
-}
-
-export interface CorpusGraphNode extends CorpusRecordReference {
+export interface CorpusGraphNode {
+  readonly kind: CorpusGraphReference["kind"];
+  readonly identity: string;
   readonly depth: number;
 }
 
@@ -124,129 +122,69 @@ function accepts(input: unknown): input is CorpusGraphInput {
   );
 }
 
-function referenceKey(reference: CorpusRecordReference): string {
-  return `${reference.kind}:${reference.identity}`;
-}
-
-function compareReferences(
-  left: CorpusRecordReference,
-  right: CorpusRecordReference,
-): number {
-  const leftKey = referenceKey(left);
-  const rightKey = referenceKey(right);
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-}
-
-function compareEdges(left: CorpusGraphEdge, right: CorpusGraphEdge): number {
-  const source = compareReferences(left.source, right.source);
-  if (source !== 0) {
-    return source;
-  }
-  if (left.meaning !== right.meaning) {
-    return left.meaning < right.meaning ? -1 : 1;
-  }
-  return compareReferences(left.target, right.target);
-}
-
-function relationshipEdges(
-  records: readonly CorpusInspectionRecord[],
-): readonly CorpusGraphEdge[] {
-  const edges: CorpusGraphEdge[] = [];
-
-  for (const record of records) {
-    const source = { kind: record.kind, identity: record.identity } as const;
-
-    if (record.kind !== "proof") {
-      for (const dependency of record.declaredDependencies) {
-        if (dependency.kind === "proof") {
-          continue;
-        }
-        edges.push({
-          source,
-          target: dependency,
-          meaning:
-            dependency.kind === "claim"
-              ? "declares_claim_dependency"
-              : "declares_derived_object_dependency",
-          contributesToSourceIdentity: true,
-        });
-      }
-    }
-
-    if (record.establishes !== undefined) {
-      edges.push({
-        source,
-        target: record.establishes,
-        meaning: "proof_establishes_claim",
-        contributesToSourceIdentity:
-          record.kind === "proof" &&
-          record.canonicalContent.proofFormat === "corpus",
-      });
-    }
-
-    if (record.certification !== undefined) {
-      edges.push({
-        source,
-        target: record.certification.uniquenessClaim,
-        meaning: "derived_object_certified_by_uniqueness_claim",
-        contributesToSourceIdentity: false,
-      });
-    }
-  }
-
-  return edges.sort(compareEdges);
-}
-
-function incidentEdges(
-  edges: readonly CorpusGraphEdge[],
-  node: CorpusRecordReference,
-  direction: CorpusGraphDirection,
-): readonly CorpusGraphEdge[] {
-  const key = referenceKey(node);
-  return edges.filter((edge) =>
-    direction === "upstream"
-      ? referenceKey(edge.source) === key
-      : referenceKey(edge.target) === key,
-  );
-}
-
 function traverse(
   snapshot: CorpusInspectionSnapshot,
   input: CorpusGraphInput,
 ): Omit<CorpusGraphResult, "snapshot" | "root" | "direction" | "bounds"> {
-  const allEdges = relationshipEdges(snapshot.records);
   const nodes: CorpusGraphNode[] = [{ ...input.node, depth: 0 }];
   const edges: CorpusGraphEdge[] = [];
-  const queued = new Set([referenceKey(input.node)]);
+  const queued = new Set([corpusReferenceKey(input.node)]);
   const includedEdges = new Set<string>();
   const queue: CorpusGraphNode[] = [nodes[0] as CorpusGraphNode];
   const reasons = new Set<CorpusGraphTruncationReason>();
   let work = 0;
   let stopped = false;
 
+  if (input.bounds.maxWork === 0) {
+    return {
+      nodes,
+      edges,
+      truncation: {
+        truncated: true,
+        reasons: ["max_work"],
+        observed: { depth: 0, nodes: 1, edges: 0, work: 0 },
+      },
+    };
+  }
+
   while (queue.length > 0 && !stopped) {
     const current = queue.shift();
     if (current === undefined) {
       break;
     }
-    const candidates = incidentEdges(allEdges, current, input.direction);
+    const candidates =
+      snapshot.graphIndex[input.direction][corpusReferenceKey(current)] ?? [];
 
     if (current.depth >= input.bounds.maxDepth) {
       if (candidates.length > 0) {
+        if (work >= input.bounds.maxWork) {
+          reasons.add("max_work");
+          stopped = true;
+          break;
+        }
+        work += 1;
         reasons.add("max_depth");
       }
       continue;
     }
 
-    for (const edge of candidates) {
+    for (
+      let candidateIndex = 0;
+      candidateIndex < candidates.length;
+      candidateIndex += 1
+    ) {
       if (work >= input.bounds.maxWork) {
         reasons.add("max_work");
         stopped = true;
         break;
       }
       work += 1;
+      const edge = candidates[candidateIndex];
+      if (edge === undefined) {
+        continue;
+      }
 
-      const edgeKey = `${referenceKey(edge.source)}:${edge.meaning}:${referenceKey(edge.target)}`;
+      const edgeKey = `${corpusReferenceKey(edge.source)}:${edge.meaning}:${corpusReferenceKey(edge.target)}`;
       if (includedEdges.has(edgeKey)) {
         continue;
       }
@@ -259,7 +197,7 @@ function traverse(
 
       const next =
         input.direction === "upstream" ? edge.target : edge.source;
-      const nextKey = referenceKey(next);
+      const nextKey = corpusReferenceKey(next);
       if (!queued.has(nextKey) && nodes.length >= input.bounds.maxNodes) {
         reasons.add("max_nodes");
         stopped = true;
@@ -383,17 +321,12 @@ export const operation: OperationDefinition<CorpusGraphInput, CorpusGraphResult>
       };
     }
 
-    const root = snapshot?.records.find(
-      ({ kind, identity }) =>
-        kind === input.node.kind && identity === input.node.identity,
-    );
+    const root = snapshot.recordIndex.byReference[corpusReferenceKey(input.node)];
 
-    const otherKinds = snapshot?.records
-      .filter(({ identity }) => identity === input.node.identity)
-      .map(({ kind }) => kind)
-      .sort();
+    const otherKinds =
+      snapshot.recordIndex.kindsByIdentity[input.node.identity] ?? [];
 
-    if (root === undefined && otherKinds !== undefined && otherKinds.length > 0) {
+    if (root === undefined && otherKinds.length > 0) {
       return {
         kind: "diagnostic",
         code: "kind_mismatch",
@@ -424,7 +357,7 @@ export const operation: OperationDefinition<CorpusGraphInput, CorpusGraphResult>
 
     return {
       kind: "success",
-      result: {
+      result: immutableCopy({
         snapshot: {
           generation: snapshot.generation,
           corpusRoot: snapshot.corpusRoot,
@@ -433,7 +366,7 @@ export const operation: OperationDefinition<CorpusGraphInput, CorpusGraphResult>
         direction: input.direction,
         bounds: input.bounds,
         ...traverse(snapshot, input),
-      },
+      }),
     };
   },
 };

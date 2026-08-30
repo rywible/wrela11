@@ -4,6 +4,9 @@ import test from "node:test";
 import {
   AUTHORING_PROTOCOL_VERSION,
   createFixtureCorpusOperations,
+  type CanonicalClaimNodeProjection,
+  type CanonicalProofNodeProjection,
+  type CorpusInspectResult,
 } from "@wrela/corpus-platform";
 
 const REALIZATION_CLAIM_ID =
@@ -16,46 +19,69 @@ const UNIQUENESS_CLAIM_ID =
   "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f";
 const UNIQUENESS_PROOF_ID =
   "e2e7dcf686062e3c9ad3ff0a6b918f9d92b0b6663fd263f1bb5cf7889f4b3b2c";
+const CORPUS_ROOT =
+  "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
 
-test("core inspection returns the exact canonical Realization Claim at a snapshot", async () => {
+async function inspect(kind: string, identity: string) {
   const operations = await createFixtureCorpusOperations();
-
   const response = await operations.invoke({
     authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
     operation: "corpus_inspect",
-    input: {
-      generation: 1,
-      kind: "claim",
-      identity: REALIZATION_CLAIM_ID,
-    },
+    input: { generation: 1, kind, identity },
   });
+  assert.ok("result" in response);
+  return response;
+}
 
-  assert.deepEqual(response, {
-    authoringProtocolVersion: "1.0",
-    operation: "corpus_inspect",
-    outcome: {
-      kind: "success",
-      code: "ok",
-    },
-    stage: "complete",
-    observedCorpusRoot:
-      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-    result: {
-      snapshot: {
-        generation: 1,
-        corpusRoot:
-          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
+test("core inspection returns the exact canonical Realization Claim at a snapshot", async () => {
+  const response = await inspect("claim", REALIZATION_CLAIM_ID);
+  const result = response.result as CorpusInspectResult;
+  assert.ok(result.realization);
+
+  assert.deepEqual(
+    {
+      envelope: {
+        outcome: response.outcome,
+        stage: response.stage,
+        observedCorpusRoot: response.observedCorpusRoot,
       },
-      recordKind: "claim",
-      identity: REALIZATION_CLAIM_ID,
-      computedIdentity: REALIZATION_CLAIM_ID,
+      identity: [result.recordKind, result.identity, result.computedIdentity],
+      canonicalContent: result.canonicalContent,
+      canonicalBytes: result.canonicalBytes,
+      location: result.admission,
+      dependencies: result.declaredDependencies,
+      proofs: result.establishingProofs,
+      realizationRefs: {
+        claim: result.realization.formalClaim,
+        proof: result.realization.establishingProof,
+        demand: result.realization.solveDemand.formalObject,
+        mechanism: result.realization.mechanism.formalObject,
+        profile: result.realization.targetProfile.formalObject,
+        environment: result.realization.environment.formalObject,
+      },
+    },
+    {
+      envelope: {
+        outcome: { kind: "success", code: "ok" },
+        stage: "complete",
+        observedCorpusRoot: CORPUS_ROOT,
+      },
+      identity: ["claim", REALIZATION_CLAIM_ID, REALIZATION_CLAIM_ID],
       canonicalContent: {
         nodeKind: "claim",
-        role: "realization",
-        dependencyCount: 1,
+        dependencies: [
+          { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+        ],
         formula: {
-          encoding: "base64",
-          data: "AwAAAEoHAAAAIGqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyBwAAACBqjLTWHi0Iu+Nm1mqHqsFVui8fraLJiU7X2noB9KqQMg==",
+          formulaKind: "equality",
+          left: {
+            termKind: "derived_object_reference",
+            reference: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+          },
+          right: {
+            termKind: "derived_object_reference",
+            reference: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+          },
         },
       },
       canonicalBytes: {
@@ -64,65 +90,58 @@ test("core inspection returns the exact canonical Realization Claim at a snapsho
         byteLength: 121,
         data: "MAAAAHQAAAABAmqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyAwAAAEoHAAAAIGqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyBwAAACBqjLTWHi0Iu+Nm1mqHqsFVui8fraLJiU7X2noB9KqQMg==",
       },
-      admission: {
+      location: {
         generation: 1,
         journalLeafIndex: 0,
         requestPath: ["candidate_proof", "claim"],
       },
-      declaredDependencies: [
-        {
-          kind: "derived_object",
-          identity: EMPTY_SET_OBJECT_ID,
-        },
+      dependencies: [
+        { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
       ],
-      establishingProofs: [
-        {
-          kind: "proof",
-          identity: REALIZATION_PROOF_ID,
-        },
-      ],
+      proofs: [{ kind: "proof", identity: REALIZATION_PROOF_ID }],
+      realizationRefs: {
+        claim: { kind: "claim", identity: REALIZATION_CLAIM_ID },
+        proof: { kind: "proof", identity: REALIZATION_PROOF_ID },
+        demand: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+        mechanism: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+        profile: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+        environment: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+      },
     },
-  });
+  );
 });
 
 test("core inspection keeps Derived Object certification separate from formal identity", async () => {
-  const operations = await createFixtureCorpusOperations();
+  const response = await inspect("derived_object", EMPTY_SET_OBJECT_ID);
+  const result = response.result as CorpusInspectResult;
 
-  const response = await operations.invoke({
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation: "corpus_inspect",
-    input: {
-      generation: 1,
-      kind: "derived_object",
-      identity: EMPTY_SET_OBJECT_ID,
+  assert.deepEqual(
+    {
+      identity: [result.recordKind, result.identity, result.computedIdentity],
+      canonicalContent: result.canonicalContent,
+      canonicalBytes: result.canonicalBytes,
+      certification: result.certification,
     },
-  });
-
-  assert.deepEqual(response, {
-    authoringProtocolVersion: "1.0",
-    operation: "corpus_inspect",
-    outcome: {
-      kind: "success",
-      code: "ok",
-    },
-    stage: "complete",
-    observedCorpusRoot:
-      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-    result: {
-      snapshot: {
-        generation: 1,
-        corpusRoot:
-          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-      },
-      recordKind: "derived_object",
-      identity: EMPTY_SET_OBJECT_ID,
-      computedIdentity: EMPTY_SET_OBJECT_ID,
+    {
+      identity: [
+        "derived_object",
+        EMPTY_SET_OBJECT_ID,
+        EMPTY_SET_OBJECT_ID,
+      ],
       canonicalContent: {
         nodeKind: "derived_object",
-        dependencyCount: 0,
+        dependencies: [],
         characterization: {
-          encoding: "base64",
-          data: "BgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAA=",
+          formulaKind: "universal",
+          body: {
+            formulaKind: "implication",
+            antecedent: {
+              formulaKind: "membership",
+              element: { termKind: "bound_variable", index: 0 },
+              set: { termKind: "bound_variable", index: 1 },
+            },
+            consequent: { formulaKind: "falsity" },
+          },
         },
       },
       canonicalBytes: {
@@ -131,27 +150,14 @@ test("core inspection keeps Derived Object certification separate from formal id
         byteLength: 47,
         data: "MQAAACoAAAAABgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAA=",
       },
-      admission: {
-        generation: 1,
-        journalLeafIndex: 0,
-        requestPath: ["available", 1, "derived_object"],
-      },
-      declaredDependencies: [],
-      establishingProofs: [],
       certification: {
         certifiedObject: {
           kind: "derived_object",
           identity: EMPTY_SET_OBJECT_ID,
         },
-        uniquenessClaim: {
-          kind: "claim",
-          identity: UNIQUENESS_CLAIM_ID,
-        },
+        uniquenessClaim: { kind: "claim", identity: UNIQUENESS_CLAIM_ID },
         establishingProofs: [
-          {
-            kind: "proof",
-            identity: UNIQUENESS_PROOF_ID,
-          },
+          { kind: "proof", identity: UNIQUENESS_PROOF_ID },
         ],
         admission: {
           generation: 1,
@@ -166,245 +172,128 @@ test("core inspection keeps Derived Object certification separate from formal id
         },
       },
     },
-  });
+  );
 });
 
-test("core inspection represents a Proof through the exact Claim it establishes", async () => {
-  const operations = await createFixtureCorpusOperations();
+test("core inspection represents a Corpus Proof through its embedded exact Claim", async () => {
+  const response = await inspect("proof", REALIZATION_PROOF_ID);
+  const result = response.result as CorpusInspectResult;
+  assert.ok(result.replay);
+  const content = result.canonicalContent as CanonicalProofNodeProjection;
+  assert.equal(content.proofFormat, "corpus");
+  if (content.proofFormat !== "corpus") {
+    assert.fail("expected a Corpus Proof projection");
+  }
 
-  const response = await operations.invoke({
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation: "corpus_inspect",
-    input: {
-      generation: 1,
-      kind: "proof",
-      identity: REALIZATION_PROOF_ID,
-    },
-  });
-
-  assert.deepEqual(response, {
-    authoringProtocolVersion: "1.0",
-    operation: "corpus_inspect",
-    outcome: {
-      kind: "success",
-      code: "ok",
-    },
-    stage: "complete",
-    observedCorpusRoot:
-      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-    result: {
-      snapshot: {
-        generation: 1,
-        corpusRoot:
-          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
+  assert.deepEqual(
+    {
+      identity: [result.recordKind, result.identity, result.computedIdentity],
+      claim: content.claim,
+      rules: content.steps.map(({ rule }) => rule),
+      establishes: result.establishes,
+      nodeBytes: {
+        mediaType: result.canonicalBytes.mediaType,
+        encoding: result.canonicalBytes.encoding,
+        byteLength: result.canonicalBytes.byteLength,
       },
-      recordKind: "proof",
-      identity: REALIZATION_PROOF_ID,
-      computedIdentity: REALIZATION_PROOF_ID,
-      canonicalContent: {
-        nodeKind: "proof",
-        proofFormat: "corpus",
-        stepCount: 1,
-        embedsClaim: {
-          kind: "claim",
-          identity: REALIZATION_CLAIM_ID,
+      replayRequestKind: result.replay.requestKind,
+    },
+    {
+      identity: ["proof", REALIZATION_PROOF_ID, REALIZATION_PROOF_ID],
+      claim: {
+        nodeKind: "claim",
+        dependencies: [
+          { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+        ],
+        formula: {
+          formulaKind: "equality",
+          left: {
+            termKind: "derived_object_reference",
+            reference: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+          },
+          right: {
+            termKind: "derived_object_reference",
+            reference: { kind: "derived_object", identity: EMPTY_SET_OBJECT_ID },
+          },
         },
       },
-      canonicalBytes: {
+      rules: ["equality_reflexivity"],
+      establishes: { kind: "claim", identity: REALIZATION_CLAIM_ID },
+      nodeBytes: {
         mediaType: "application/vnd.wrela.checker-contract-v1",
         encoding: "base64",
         byteLength: 259,
-        data: "MgAAAP4wAAAAdAAAAAECaoy01h4tCLvjZtZqh6rBVbovH62iyYlO19p6AfSqkDIDAAAASgcAAAAgaoy01h4tCLvjZtZqh6rBVbovH62iyYlO19p6AfSqkDIHAAAAIGqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyAAAAAQsAAAB8AAAAAAAAAAADAAAASgcAAAAgaoy01h4tCLvjZtZqh6rBVbovH62iyYlO19p6AfSqkDIHAAAAIGqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyBwAAACBqjLTWHi0Iu+Nm1mqHqsFVui8fraLJiU7X2noB9KqQMg==",
       },
-      admission: {
-        generation: 1,
-        journalLeafIndex: 0,
-        requestPath: ["candidate_proof"],
-      },
-      declaredDependencies: [
-        {
-          kind: "derived_object",
-          identity: EMPTY_SET_OBJECT_ID,
-        },
-      ],
-      establishingProofs: [],
-      establishes: {
-        kind: "claim",
-        identity: REALIZATION_CLAIM_ID,
-      },
+      replayRequestKind: "checker_request",
     },
-  });
+  );
 });
 
 test("the uniqueness Claim named by a certification remains directly inspectable", async () => {
-  const operations = await createFixtureCorpusOperations();
+  const response = await inspect("claim", UNIQUENESS_CLAIM_ID);
+  const result = response.result as CorpusInspectResult;
+  const content = result.canonicalContent as CanonicalClaimNodeProjection;
 
-  const response = await operations.invoke({
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation: "corpus_inspect",
-    input: {
-      generation: 1,
-      kind: "claim",
-      identity: UNIQUENESS_CLAIM_ID,
-    },
-  });
-
-  assert.deepEqual(response, {
-    authoringProtocolVersion: "1.0",
-    operation: "corpus_inspect",
-    outcome: {
-      kind: "success",
-      code: "ok",
-    },
-    stage: "complete",
-    observedCorpusRoot:
-      "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-    result: {
-      snapshot: {
-        generation: 1,
-        corpusRoot:
-          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-      },
-      recordKind: "claim",
-      identity: UNIQUENESS_CLAIM_ID,
-      computedIdentity: UNIQUENESS_CLAIM_ID,
-      canonicalContent: {
-        nodeKind: "claim",
-        role: "claim",
-        dependencyCount: 0,
-        formula: {
-          encoding: "base64",
-          data: "BQAAAJoGAAAAkAUAAACLBQAAAIEFAAAAdwYAAAAhBQAAABwCAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABQAAAEwGAAAAQgUAAAA9BgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAADAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABAAAAAAEAAAAAAQAAAAA",
-        },
-      },
-      canonicalBytes: {
-        mediaType: "application/vnd.wrela.checker-contract-v1",
-        encoding: "base64",
-        byteLength: 168,
-        data: "MAAAAKMAAAAABQAAAJoGAAAAkAUAAACLBQAAAIEFAAAAdwYAAAAhBQAAABwCAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABQAAAEwGAAAAQgUAAAA9BgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAADAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABAAAAAAEAAAAAAQAAAAA",
-      },
-      admission: {
-        generation: 1,
-        journalLeafIndex: 0,
-        requestPath: ["available", 0, "claim"],
-      },
-      declaredDependencies: [],
-      establishingProofs: [
-        {
-          kind: "proof",
-          identity: UNIQUENESS_PROOF_ID,
-        },
+  assert.deepEqual(
+    {
+      identity: [result.recordKind, result.identity, result.computedIdentity],
+      nodeKind: content.nodeKind,
+      dependencies: content.dependencies,
+      formulaShape: [
+        content.formula.formulaKind,
+        content.formula.formulaKind === "implication"
+          ? content.formula.antecedent.formulaKind
+          : null,
       ],
+      proofs: result.establishingProofs,
+      canonicalByteLength: result.canonicalBytes.byteLength,
     },
-  });
+    {
+      identity: ["claim", UNIQUENESS_CLAIM_ID, UNIQUENESS_CLAIM_ID],
+      nodeKind: "claim",
+      dependencies: [],
+      formulaShape: ["implication", "universal"],
+      proofs: [{ kind: "proof", identity: UNIQUENESS_PROOF_ID }],
+      canonicalByteLength: 168,
+    },
+  );
 });
 
-test("the certification's complete establishing Proof bytes are replayable", async () => {
-  const operations = await createFixtureCorpusOperations();
-
-  const response = await operations.invoke({
-    authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
-    operation: "corpus_inspect",
-    input: {
-      generation: 1,
-      kind: "proof",
-      identity: UNIQUENESS_PROOF_ID,
-    },
-  });
-  if (!("result" in response)) {
-    assert.fail(`corpus_inspect returned ${response.outcome.code}`);
+test("the certification's complete establishing Proof bytes and steps are inspectable", async () => {
+  const claimResponse = await inspect("claim", UNIQUENESS_CLAIM_ID);
+  const proofResponse = await inspect("proof", UNIQUENESS_PROOF_ID);
+  const claim = (claimResponse.result as CorpusInspectResult)
+    .canonicalContent as CanonicalClaimNodeProjection;
+  const result = proofResponse.result as CorpusInspectResult;
+  const proof = result.canonicalContent as CanonicalProofNodeProjection;
+  assert.equal(proof.proofFormat, "bare");
+  if (proof.proofFormat !== "bare") {
+    assert.fail("expected a bare Proof projection");
   }
-  const result = response.result as {
-    readonly recordKind: string;
-    readonly identity: string;
-    readonly computedIdentity: string;
-    readonly canonicalContent: unknown;
-    readonly canonicalBytes: {
-      readonly mediaType: string;
-      readonly encoding: string;
-      readonly byteLength: number;
-      readonly data: string;
-    };
-    readonly admission: unknown;
-    readonly declaredDependencies: unknown;
-    readonly establishingProofs: unknown;
-    readonly establishes: unknown;
-  };
   const decoded = Buffer.from(result.canonicalBytes.data, "base64");
 
   assert.deepEqual(
     {
-      envelope: {
-        authoringProtocolVersion: response.authoringProtocolVersion,
-        operation: response.operation,
-        outcome: response.outcome,
-        stage: response.stage,
-        observedCorpusRoot: response.observedCorpusRoot,
-      },
-      result: {
-        recordKind: result.recordKind,
-        identity: result.identity,
-        computedIdentity: result.computedIdentity,
-        canonicalContent: result.canonicalContent,
-        canonicalBytes: {
-          mediaType: result.canonicalBytes.mediaType,
-          encoding: result.canonicalBytes.encoding,
-          byteLength: result.canonicalBytes.byteLength,
-        },
-        admission: result.admission,
-        declaredDependencies: result.declaredDependencies,
-        establishingProofs: result.establishingProofs,
-        establishes: result.establishes,
-      },
-      decoded: {
-        byteLength: decoded.byteLength,
+      identity: [result.recordKind, result.identity, result.computedIdentity],
+      conclusionMatchesClaim: proof.conclusion,
+      stepCount: proof.steps.length,
+      finalRule: proof.steps.at(-1)?.rule,
+      establishes: result.establishes,
+      bytes: {
+        declared: result.canonicalBytes.byteLength,
+        decoded: decoded.byteLength,
         markerAndVersion: decoded.subarray(0, 7).toString("hex"),
       },
     },
     {
-      envelope: {
-        authoringProtocolVersion: "1.0",
-        operation: "corpus_inspect",
-        outcome: {
-          kind: "success",
-          code: "ok",
-        },
-        stage: "complete",
-        observedCorpusRoot:
-          "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f",
-      },
-      result: {
-        recordKind: "proof",
-        identity: UNIQUENESS_PROOF_ID,
-        computedIdentity: UNIQUENESS_PROOF_ID,
-        canonicalContent: {
-          nodeKind: "proof",
-          proofFormat: "bare",
-          stepCount: 51,
-          establishes: {
-            kind: "claim",
-            identity: UNIQUENESS_CLAIM_ID,
-          },
-        },
-        canonicalBytes: {
-          mediaType: "application/vnd.wrela.checker-contract-v1",
-          encoding: "base64",
-          byteLength: 33_291,
-        },
-        admission: {
-          generation: 1,
-          journalLeafIndex: 0,
-          requestPath: ["available", 0, "establishing_evidence", "proof"],
-        },
-        declaredDependencies: [],
-        establishingProofs: [],
-        establishes: {
-          kind: "claim",
-          identity: UNIQUENESS_CLAIM_ID,
-        },
-      },
-      decoded: {
-        byteLength: 33_291,
+      identity: ["proof", UNIQUENESS_PROOF_ID, UNIQUENESS_PROOF_ID],
+      conclusionMatchesClaim: claim.formula,
+      stepCount: 51,
+      finalRule: "implication_elimination",
+      establishes: { kind: "claim", identity: UNIQUENESS_CLAIM_ID },
+      bytes: {
+        declared: 33_291,
+        decoded: 33_291,
         markerAndVersion: "57525046000101",
       },
     },

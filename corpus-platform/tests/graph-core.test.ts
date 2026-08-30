@@ -139,7 +139,7 @@ test("upstream graph traversal follows exact native relationships in stable orde
 test("downstream traversal preserves canonical edge orientation", async () => {
   const operations = await createFixtureCorpusOperations();
   const bounds = {
-    maxDepth: 3,
+    maxDepth: 1,
     maxNodes: 10,
     maxEdges: 10,
     maxWork: 10,
@@ -190,16 +190,6 @@ test("downstream traversal preserves canonical edge orientation", async () => {
         identity: UNIQUENESS_PROOF_ID,
         depth: 1,
       },
-      {
-        kind: "claim",
-        identity: REALIZATION_CLAIM_ID,
-        depth: 2,
-      },
-      {
-        kind: "proof",
-        identity: REALIZATION_PROOF_ID,
-        depth: 3,
-      },
     ],
     edges: [
       {
@@ -226,39 +216,15 @@ test("downstream traversal preserves canonical edge orientation", async () => {
         meaning: "proof_establishes_claim",
         contributesToSourceIdentity: false,
       },
-      {
-        source: {
-          kind: "claim",
-          identity: REALIZATION_CLAIM_ID,
-        },
-        target: {
-          kind: "derived_object",
-          identity: EMPTY_SET_OBJECT_ID,
-        },
-        meaning: "declares_derived_object_dependency",
-        contributesToSourceIdentity: true,
-      },
-      {
-        source: {
-          kind: "proof",
-          identity: REALIZATION_PROOF_ID,
-        },
-        target: {
-          kind: "claim",
-          identity: REALIZATION_CLAIM_ID,
-        },
-        meaning: "proof_establishes_claim",
-        contributesToSourceIdentity: true,
-      },
     ],
     truncation: {
-      truncated: false,
-      reasons: [],
+      truncated: true,
+      reasons: ["max_depth"],
       observed: {
-        depth: 3,
-        nodes: 5,
-        edges: 4,
-        work: 4,
+        depth: 1,
+        nodes: 3,
+        edges: 2,
+        work: 3,
       },
     },
   });

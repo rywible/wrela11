@@ -1,5 +1,9 @@
 import type { CorpusState } from "../state.ts";
 import { AUTHORING_PROTOCOL_VERSION } from "../../../protocol/src/index.ts";
+import { deepFreeze } from "../immutable.ts";
+import { FIXTURE_CHECKER_REQUEST_BASE64 } from "./checker-request-v1.ts";
+import { createCanonicalFixtureProjections } from "./canonical-projections-v1.ts";
+import { createCorpusInspectionSnapshot } from "../inspection-index.ts";
 
 const EMPTY_SET_OBJECT_ID =
   "6a8cb4d61e2d08bbe366d66a87aac155ba2f1fada2c9894ed7da7a01f4aa9032";
@@ -7,10 +11,48 @@ const REALIZATION_CLAIM_ID =
   "2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa";
 const REALIZATION_PROOF_ID =
   "273b35215885b54312979cc88d7b40f9d711e8cc8f4b09ffd0ed543caff5ae7c";
+const CERTIFICATION_MANIFEST_ID =
+  "8535046bcfa877a6eab4a37f7eae42801eb4e4ead37ead4967d88d873cc18098";
 const FIXTURE_CORPUS_ROOT =
   "sha256:1:4e3c54f2e857929fcb49659b21d9b23535ab273d47cb3e95122d62df669a133f";
 
-export const FIXTURE_CORPUS_STATE = {
+const EMPTY_SET_OBJECT_REFERENCE = {
+  kind: "derived_object",
+  identity: EMPTY_SET_OBJECT_ID,
+} as const;
+const REALIZATION_CLAIM_REFERENCE = {
+  kind: "claim",
+  identity: REALIZATION_CLAIM_ID,
+} as const;
+const REALIZATION_PROOF_REFERENCE = {
+  kind: "proof",
+  identity: REALIZATION_PROOF_ID,
+} as const;
+const CANONICAL_FIXTURE = createCanonicalFixtureProjections(
+  EMPTY_SET_OBJECT_REFERENCE,
+);
+const CERTIFICATION_MANIFEST_CONTENT = {
+  nodeKind: "certification_manifest",
+  schema: "wrela-certification-manifest-v1",
+  source: EMPTY_SET_OBJECT_REFERENCE,
+  semanticRoot: {
+    manifestVersion: "1",
+    identity:
+      "e9270d1ae9e62e7b9efe7c703b5d7e1494fe5e7fcd45bf3a44e977e99841ee93",
+  },
+  solveDemand: EMPTY_SET_OBJECT_REFERENCE,
+  targetProfile: EMPTY_SET_OBJECT_REFERENCE,
+  environment: EMPTY_SET_OBJECT_REFERENCE,
+  mechanism: EMPTY_SET_OBJECT_REFERENCE,
+  realizationClaim: REALIZATION_CLAIM_REFERENCE,
+  establishingProof: REALIZATION_PROOF_REFERENCE,
+  corpusRoot: FIXTURE_CORPUS_ROOT,
+} as const;
+const CERTIFICATION_MANIFEST_BYTES = Buffer.from(
+  JSON.stringify(CERTIFICATION_MANIFEST_CONTENT),
+);
+
+export const FIXTURE_CORPUS_STATE = deepFreeze({
   compatibility: {
     checkerContract: {
       id: "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
@@ -50,7 +92,7 @@ export const FIXTURE_CORPUS_STATE = {
     headGeneration: 1,
   },
   inspectionSnapshots: [
-    {
+    createCorpusInspectionSnapshot({
       generation: 1,
       corpusRoot: FIXTURE_CORPUS_ROOT,
       records: [
@@ -58,16 +100,7 @@ export const FIXTURE_CORPUS_STATE = {
           kind: "proof",
           identity:
             "e2e7dcf686062e3c9ad3ff0a6b918f9d92b0b6663fd263f1bb5cf7889f4b3b2c",
-          canonicalContent: {
-            nodeKind: "proof",
-            proofFormat: "bare",
-            stepCount: 51,
-            establishes: {
-              kind: "claim",
-              identity:
-                "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f",
-            },
-          },
+          canonicalContent: CANONICAL_FIXTURE.uniquenessProof,
           canonicalBytes: {
             mediaType: "application/vnd.wrela.checker-contract-v1",
             encoding: "base64",
@@ -96,15 +129,7 @@ export const FIXTURE_CORPUS_STATE = {
           kind: "claim",
           identity:
             "100c7f340a44f7c889c70e43d340305e94446b70a34233214d949011396d3c0f",
-          canonicalContent: {
-            nodeKind: "claim",
-            role: "claim",
-            dependencyCount: 0,
-            formula: {
-              encoding: "base64",
-              data: "BQAAAJoGAAAAkAUAAACLBQAAAIEFAAAAdwYAAAAhBQAAABwCAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABQAAAEwGAAAAQgUAAAA9BgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAADAAAAEgEAAAAEAAAAAAEAAAAEAAAAAQQAAAAABAAAAAAEAAAAAAQAAAAA",
-            },
-          },
+          canonicalContent: CANONICAL_FIXTURE.uniquenessClaim,
           canonicalBytes: {
             mediaType: "application/vnd.wrela.checker-contract-v1",
             encoding: "base64",
@@ -128,15 +153,7 @@ export const FIXTURE_CORPUS_STATE = {
         {
           kind: "proof",
           identity: REALIZATION_PROOF_ID,
-          canonicalContent: {
-            nodeKind: "proof",
-            proofFormat: "corpus",
-            stepCount: 1,
-            embedsClaim: {
-              kind: "claim",
-              identity: REALIZATION_CLAIM_ID,
-            },
-          },
+          canonicalContent: CANONICAL_FIXTURE.realizationProof,
           canonicalBytes: {
             mediaType: "application/vnd.wrela.checker-contract-v1",
             encoding: "base64",
@@ -159,18 +176,28 @@ export const FIXTURE_CORPUS_STATE = {
             kind: "claim",
             identity: REALIZATION_CLAIM_ID,
           },
+          replay: {
+            requestKind: "checker_request",
+            checkerContract: {
+              id: "1432546f23540c788088e2c5a0bd6ba9adb6eaa72db0cd1200dbd3f2498e1b65",
+            },
+            processProtocolVersion: "1",
+            expectedAcceptance: {
+              claim: REALIZATION_CLAIM_REFERENCE,
+              proof: REALIZATION_PROOF_REFERENCE,
+            },
+            canonicalRequest: {
+              mediaType: "application/vnd.wrela.checker-request-v1",
+              encoding: "base64",
+              byteLength: 33_921,
+              data: FIXTURE_CHECKER_REQUEST_BASE64,
+            },
+          },
         },
         {
           kind: "derived_object",
           identity: EMPTY_SET_OBJECT_ID,
-          canonicalContent: {
-            nodeKind: "derived_object",
-            dependencyCount: 0,
-            characterization: {
-              encoding: "base64",
-              data: "BgAAACEFAAAAHAIAAAASAQAAAAQAAAAAAQAAAAQAAAABBAAAAAA=",
-            },
-          },
+          canonicalContent: CANONICAL_FIXTURE.emptySetObject,
           canonicalBytes: {
             mediaType: "application/vnd.wrela.checker-contract-v1",
             encoding: "base64",
@@ -217,15 +244,7 @@ export const FIXTURE_CORPUS_STATE = {
         {
           kind: "claim",
           identity: REALIZATION_CLAIM_ID,
-          canonicalContent: {
-            nodeKind: "claim",
-            role: "realization",
-            dependencyCount: 1,
-            formula: {
-              encoding: "base64",
-              data: "AwAAAEoHAAAAIGqMtNYeLQi742bWaoeqwVW6Lx+tosmJTtfaegH0qpAyBwAAACBqjLTWHi0Iu+Nm1mqHqsFVui8fraLJiU7X2noB9KqQMg==",
-            },
-          },
+          canonicalContent: CANONICAL_FIXTURE.realizationClaim,
           canonicalBytes: {
             mediaType: "application/vnd.wrela.checker-contract-v1",
             encoding: "base64",
@@ -249,8 +268,66 @@ export const FIXTURE_CORPUS_STATE = {
               identity: REALIZATION_PROOF_ID,
             },
           ],
+          realization: {
+            projectionKind: "realization",
+            formalClaim: REALIZATION_CLAIM_REFERENCE,
+            establishingProof: REALIZATION_PROOF_REFERENCE,
+            solveDemand: {
+              projectionKind: "solve_demand",
+              formalObject: EMPTY_SET_OBJECT_REFERENCE,
+              allowedBehavior: EMPTY_SET_OBJECT_REFERENCE,
+              precondition: { kind: "none" },
+            },
+            mechanism: {
+              projectionKind: "mechanism",
+              formalObject: EMPTY_SET_OBJECT_REFERENCE,
+              operationalBehavior: EMPTY_SET_OBJECT_REFERENCE,
+            },
+            targetProfile: {
+              projectionKind: "target_profile",
+              formalObject: EMPTY_SET_OBJECT_REFERENCE,
+              targetModel: EMPTY_SET_OBJECT_REFERENCE,
+              abi: EMPTY_SET_OBJECT_REFERENCE,
+              valueRepresentation: EMPTY_SET_OBJECT_REFERENCE,
+              hostProfile: EMPTY_SET_OBJECT_REFERENCE,
+              environmentalAssumptions: EMPTY_SET_OBJECT_REFERENCE,
+            },
+            environment: {
+              projectionKind: "environment",
+              formalObject: EMPTY_SET_OBJECT_REFERENCE,
+              eventTrace: EMPTY_SET_OBJECT_REFERENCE,
+            },
+            satisfaction: {
+              projectionKind: "exact_behavior_equality",
+              mechanismBehavior: EMPTY_SET_OBJECT_REFERENCE,
+              allowedBehavior: EMPTY_SET_OBJECT_REFERENCE,
+            },
+          },
+        },
+        {
+          kind: "certification_manifest",
+          identity: CERTIFICATION_MANIFEST_ID,
+          canonicalContent: CERTIFICATION_MANIFEST_CONTENT,
+          canonicalBytes: {
+            mediaType:
+              "application/vnd.wrela.certification-manifest-v1+json",
+            encoding: "base64",
+            byteLength: CERTIFICATION_MANIFEST_BYTES.byteLength,
+            data: CERTIFICATION_MANIFEST_BYTES.toString("base64"),
+          },
+          declaredDependencies: [
+            EMPTY_SET_OBJECT_REFERENCE,
+            REALIZATION_CLAIM_REFERENCE,
+            REALIZATION_PROOF_REFERENCE,
+          ],
+          establishingProofs: [REALIZATION_PROOF_REFERENCE],
+          publication: {
+            kind: "certification_manifest",
+            generation: 1,
+            manifestIndex: 0,
+          },
         },
       ],
-    },
+    }),
   ],
-} as const satisfies CorpusState;
+} as const satisfies CorpusState);

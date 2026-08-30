@@ -2,11 +2,15 @@ import { createHash } from "node:crypto";
 
 import { isJsonRecord } from "../../../protocol/src/index.ts";
 import {
+  CORPUS_IDENTITY_DOMAINS,
   CORPUS_RECORD_KINDS,
+  type CorpusIdentityDomain,
   type CorpusInspectionRecord,
   type CorpusRecordKind,
 } from "../corpus-record.ts";
 import type { OperationDefinition } from "../operation.ts";
+import { immutableCopy } from "../immutable.ts";
+import { corpusReferenceKey } from "../inspection-index.ts";
 
 export interface CorpusInspectInput {
   readonly generation: number;
@@ -21,6 +25,7 @@ export interface CorpusInspectResult
     readonly corpusRoot: string;
   };
   readonly recordKind: CorpusRecordKind;
+  readonly identityDomain: CorpusIdentityDomain;
   readonly computedIdentity: string;
 }
 
@@ -39,20 +44,9 @@ function accepts(input: unknown): input is CorpusInspectInput {
   );
 }
 
-function identityDomain(kind: CorpusRecordKind): string {
-  switch (kind) {
-    case "claim":
-      return "WRELA-CLAIM-ID-V1";
-    case "proof":
-      return "WRELA-PROOF-ID-V1";
-    case "derived_object":
-      return "WRELA-FORMAL-OBJECT-ID-V1";
-  }
-}
-
 function computeIdentity(record: CorpusInspectionRecord): string {
   return createHash("sha256")
-    .update(identityDomain(record.kind), "ascii")
+    .update(CORPUS_IDENTITY_DOMAINS[record.kind], "ascii")
     .update(Buffer.of(0))
     .update(record.canonicalBytes.data, "base64")
     .digest("hex");
@@ -121,16 +115,13 @@ export const operation: OperationDefinition<
       };
     }
 
-    const record = snapshot?.records.find(
-      ({ kind, identity }) => kind === input.kind && identity === input.identity,
-    );
+    const record = snapshot.recordIndex.byReference[
+      corpusReferenceKey({ kind: input.kind, identity: input.identity })
+    ];
 
-    const otherKinds = snapshot?.records
-      .filter(({ identity }) => identity === input.identity)
-      .map(({ kind }) => kind)
-      .sort();
+    const otherKinds = snapshot.recordIndex.kindsByIdentity[input.identity] ?? [];
 
-    if (record === undefined && otherKinds !== undefined && otherKinds.length > 0) {
+    if (record === undefined && otherKinds.length > 0) {
       return {
         kind: "diagnostic",
         code: "kind_mismatch",
@@ -161,17 +152,18 @@ export const operation: OperationDefinition<
 
     return {
       kind: "success",
-      result: {
+      result: immutableCopy({
         snapshot: {
           generation: snapshot.generation,
           corpusRoot: snapshot.corpusRoot,
         },
         recordKind: record.kind,
+        identityDomain: CORPUS_IDENTITY_DOMAINS[record.kind],
         identity: record.identity,
         computedIdentity: computeIdentity(record),
         canonicalContent: record.canonicalContent,
         canonicalBytes: record.canonicalBytes,
-        admission: record.admission,
+        ...(record.admission === undefined ? {} : { admission: record.admission }),
         declaredDependencies: record.declaredDependencies,
         establishingProofs: record.establishingProofs,
         ...(record.establishes === undefined
@@ -180,7 +172,14 @@ export const operation: OperationDefinition<
         ...(record.certification === undefined
           ? {}
           : { certification: record.certification }),
-      },
+        ...(record.realization === undefined
+          ? {}
+          : { realization: record.realization }),
+        ...(record.replay === undefined ? {} : { replay: record.replay }),
+        ...(record.publication === undefined
+          ? {}
+          : { publication: record.publication }),
+      }),
     };
   },
 };

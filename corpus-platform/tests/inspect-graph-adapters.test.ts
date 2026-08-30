@@ -16,6 +16,8 @@ const REALIZATION_CLAIM_ID =
   "2faf6e828492b5af5d610fc547a719808c3547f572954d3e6fbc5e4e8640a7aa";
 const REALIZATION_PROOF_ID =
   "273b35215885b54312979cc88d7b40f9d711e8cc8f4b09ffd0ed543caff5ae7c";
+const CERTIFICATION_MANIFEST_ID =
+  "8535046bcfa877a6eab4a37f7eae42801eb4e4ead37ead4967d88d873cc18098";
 
 test("core JSON CLI HTTP and MCP preserve inspect and graph golden results", async (context) => {
   const operations = await createFixtureCorpusOperations();
@@ -37,6 +39,24 @@ test("core JSON CLI HTTP and MCP preserve inspect and graph golden results", asy
     },
     {
       authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_inspect",
+      input: {
+        generation: 1,
+        kind: "certification_manifest",
+        identity: CERTIFICATION_MANIFEST_ID,
+      },
+    },
+    {
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_inspect",
+      input: {
+        generation: 1,
+        kind: "proof",
+        identity: REALIZATION_PROOF_ID,
+      },
+    },
+    {
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
       operation: "corpus_graph",
       input: {
         generation: 1,
@@ -50,6 +70,24 @@ test("core JSON CLI HTTP and MCP preserve inspect and graph golden results", asy
           maxNodes: 10,
           maxEdges: 10,
           maxWork: 10,
+        },
+      },
+    },
+    {
+      authoringProtocolVersion: AUTHORING_PROTOCOL_VERSION,
+      operation: "corpus_graph",
+      input: {
+        generation: 1,
+        node: {
+          kind: "certification_manifest",
+          identity: CERTIFICATION_MANIFEST_ID,
+        },
+        direction: "upstream",
+        bounds: {
+          maxDepth: 1,
+          maxNodes: 20,
+          maxEdges: 20,
+          maxWork: 20,
         },
       },
     },
